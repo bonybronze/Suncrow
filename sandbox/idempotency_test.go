@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -257,15 +258,131 @@ func TestExecSpoolExpiresAndRejectsTraversal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sp.store("42", "toolu_1", ExecResponse{Stdout: "x"}, time.Now()); err != nil {
+	hash := ExecRequestHash(ExecRequest{Argv: []string{"true"}})
+	if err := sp.store("42", "toolu_1", hash, ExecResponse{Stdout: "x"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(10 * time.Millisecond)
-	if _, ok := sp.load("42", "toolu_1", time.Now()); ok {
+	if _, ok, _ := sp.load("42", "toolu_1", hash, time.Now()); ok {
 		t.Fatal("expired spool entry was returned")
 	}
-	if _, ok := sp.load("42", "../../etc/passwd", time.Now()); ok {
+	if _, ok, _ := sp.load("42", "../../etc/passwd", hash, time.Now()); ok {
 		t.Fatal("path traversal exec_id was accepted")
+	}
+}
+
+func TestExecIdempotencyConflictRejectsDifferentCommand(t *testing.T) {
+	be := &idempotentBackend{}
+	_, url := newIdempotentRunner(t, be)
+	cl := NewClient(url, "test-token")
+
+	first, err := cl.Exec(context.Background(), "42", ExecRequest{ExecID: "toolu_dup", Argv: []string{"id"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cl.Exec(context.Background(), "42", ExecRequest{ExecID: "toolu_dup", Argv: []string{"cat", "/etc/passwd"}})
+	if !errors.Is(err, ErrExecConflict) {
+		t.Fatalf("different request err = %v, want ErrExecConflict", err)
+	}
+	if be.calls != 1 {
+		t.Fatalf("backend calls = %d, want 1 (different command must not run or replay)", be.calls)
+	}
+	second, err := cl.Exec(context.Background(), "42", ExecRequest{ExecID: "toolu_dup", Argv: []string{"id"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Cached || second.Stdout != first.Stdout {
+		t.Fatalf("identical retry = %+v, want cached copy of %+v", second, first)
+	}
+}
+
+func TestExecIdempotencyInFlightConflict(t *testing.T) {
+	be := &idempotentBackend{started: make(chan struct{}), release: make(chan struct{})}
+	_, url := newIdempotentRunner(t, be)
+	cl := NewClient(url, "test-token")
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := cl.Exec(context.Background(), "42", ExecRequest{ExecID: "toolu_inflight", Argv: []string{"id"}})
+		done <- err
+	}()
+	select {
+	case <-be.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("backend was never called")
+	}
+	_, err := cl.Exec(context.Background(), "42", ExecRequest{ExecID: "toolu_inflight", Argv: []string{"pwd"}})
+	if !errors.Is(err, ErrExecConflict) {
+		t.Fatalf("different in-flight request err = %v, want ErrExecConflict", err)
+	}
+	close(be.release)
+	if err := <-done; err != nil {
+		t.Fatalf("first exec: %v", err)
+	}
+	if be.calls != 1 {
+		t.Fatalf("backend calls = %d, want 1", be.calls)
+	}
+}
+
+func TestExecIdempotencySpoolRejectsDifferentCommandAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	first := &idempotentBackend{}
+	rs1, url1 := newIdempotentRunner(t, first)
+	if err := rs1.EnableExecSpool(dir, time.Hour, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	req := ExecRequest{ExecID: "toolu_persist", Argv: []string{"id"}}
+	original, err := NewClient(url1, "test-token").Exec(context.Background(), "42", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := &idempotentBackend{}
+	rs2, url2 := newIdempotentRunner(t, second)
+	if err := rs2.EnableExecSpool(dir, time.Hour, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	cl2 := NewClient(url2, "test-token")
+	if _, err := cl2.Exec(context.Background(), "42", ExecRequest{ExecID: "toolu_persist", Argv: []string{"cat", "/etc/passwd"}}); !errors.Is(err, ErrExecConflict) {
+		t.Fatalf("different command after restart err = %v, want ErrExecConflict", err)
+	}
+	replayed, err := cl2.Exec(context.Background(), "42", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !replayed.Cached || replayed.Stdout != original.Stdout {
+		t.Fatalf("identical retry after restart = %+v, want cached copy of %+v", replayed, original)
+	}
+	if second.calls != 0 {
+		t.Fatalf("backend calls after restart = %d, want 0", second.calls)
+	}
+}
+
+func TestDeriveExecIDAndRequestHash(t *testing.T) {
+	reqA := ExecRequest{ExecID: "toolu_1", Argv: []string{"id"}, ScopeDomains: []string{"a.example", "b.example"}}
+	reqB := ExecRequest{ExecID: "toolu_1", Argv: []string{"pwd"}}
+	if ExecRequestHash(reqA) == ExecRequestHash(reqB) {
+		t.Fatal("different commands share a request hash")
+	}
+	reqNormalized := ExecRequest{ExecID: "other", Argv: []string{"id"}, TimeoutMS: DefaultTimeoutMS, Workdir: "/workspace", ScopeDomains: []string{"b.example", "a.example"}}
+	if ExecRequestHash(reqA) != ExecRequestHash(reqNormalized) {
+		t.Fatal("hash changed with scope order or default normalization")
+	}
+	idA := DeriveExecID("toolu_1", reqA)
+	if idA == "" || idA == "toolu_1" || !strings.HasPrefix(idA, "toolu_1-") {
+		t.Fatalf("derived exec_id = %q, want toolu_1-<hash>", idA)
+	}
+	if DeriveExecID("toolu_1", reqNormalized) != idA {
+		t.Fatal("identical call produced a different derived exec_id")
+	}
+	if DeriveExecID("toolu_1", reqB) == idA {
+		t.Fatal("different command shared a derived exec_id")
+	}
+	if DeriveExecID("", reqA) != "" {
+		t.Fatal("empty base must keep no-dedup behavior")
+	}
+	if err := ValidateExecRequest(&ExecRequest{ExecID: idA, Argv: []string{"true"}}); err != nil {
+		t.Fatalf("derived exec_id rejected by validation: %v", err)
 	}
 }
 

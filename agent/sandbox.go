@@ -181,6 +181,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		EgressSocks5URL:   info.EgressSocks5URL,
 		EgressUpstreamNet: info.EgressUpstreamNet,
 	}
+	req.ExecID = sandbox.DeriveExecID(req.ExecID, req)
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	// A run deadline or task cancellation says nothing about runner health.
 	// Keep this guard even for runner implementations that wrap cancellation.
@@ -243,6 +244,12 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 	}
 	if resp.Truncated {
 		b.WriteString("\n[output truncated at 1 MiB]")
+	}
+	if resp.Cached {
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString("[replayed cached result of an identical earlier call]")
 	}
 	out := b.String()
 	if tc != nil {

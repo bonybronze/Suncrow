@@ -73,6 +73,7 @@ const (
 	WorkerPycachePrefix = "/usr/local/lib/suncrow-pycache"
 
 	runnerCodeTaskNetworkPoolExhausted = "task_network_pool_exhausted"
+	runnerCodeExecConflict             = "exec_id_conflict"
 )
 
 // Typed client / runner errors.
@@ -80,6 +81,9 @@ var (
 	ErrRunnerUnavailable = errors.New("sandbox runner unavailable")
 	ErrUnauthorized      = errors.New("sandbox runner unauthorized")
 	ErrBadRequest        = errors.New("sandbox runner invalid request")
+	// ErrExecConflict means a caller reused an ExecID for a different command.
+	// The runner refuses to replay the earlier result for the new request.
+	ErrExecConflict      = errors.New("sandbox exec_id conflict")
 	ErrNotFound          = errors.New("sandbox task not found")
 	ErrDockerUnavailable = errors.New("sandbox runner cannot reach docker")
 	// ErrTaskNetworkPoolExhausted means every task subnet in the configured
@@ -104,9 +108,11 @@ var (
 // ExecRequest is the request body for POST /v1/tasks/{id}/exec.
 type ExecRequest struct {
 	// ExecID is a caller-generated idempotency key. The runner executes the
-	// call at most once per task+ExecID, and replays a completed result for a
-	// retry (for example after a worker link reconnect). Empty keeps the
-	// legacy no-dedup behavior.
+	// call at most once per task+ExecID and replays a completed result for a
+	// retry (for example after a worker link reconnect), but only when the
+	// request fields match the first call; reusing the id for a different
+	// request is refused with ErrExecConflict. Empty keeps the legacy no-dedup
+	// behavior.
 	ExecID       string            `json:"exec_id,omitempty"`
 	Argv         []string          `json:"argv"`
 	Workdir      string            `json:"workdir,omitempty"`

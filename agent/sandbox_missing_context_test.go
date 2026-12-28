@@ -80,7 +80,8 @@ func (r *captureExecRunner) Exec(_ context.Context, _ string, req sandbox.ExecRe
 }
 
 // TestSandboxBashToolForwardsToolUseID ensures the runner sees a stable
-// idempotency key derived from the model's tool-use block.
+// idempotency key derived from the model's tool-use block and bound to the
+// exact command, so a reused tool-use id cannot collide two different commands.
 func TestSandboxBashToolForwardsToolUseID(t *testing.T) {
 	runner := &captureExecRunner{}
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
@@ -92,7 +93,28 @@ func TestSandboxBashToolForwardsToolUseID(t *testing.T) {
 	if _, err := tool.Call(ctx, in, &actool.ToolContext{ToolUseID: "toolu_123"}); err != nil {
 		t.Fatalf("tool call returned Go error: %v", err)
 	}
-	if runner.req.ExecID != "toolu_123" {
-		t.Fatalf("exec_id = %q, want toolu_123", runner.req.ExecID)
+	first := runner.req.ExecID
+	if first == "" || first == "toolu_123" || !strings.HasPrefix(first, "toolu_123-") {
+		t.Fatalf("exec_id = %q, want toolu_123-<content hash>", first)
+	}
+	if _, err := tool.Call(ctx, in, &actool.ToolContext{ToolUseID: "toolu_123"}); err != nil {
+		t.Fatalf("retry returned Go error: %v", err)
+	}
+	if runner.req.ExecID != first {
+		t.Fatalf("identical retry exec_id = %q, want %q", runner.req.ExecID, first)
+	}
+	other, _ := json.Marshal(map[string]any{"command": "pwd"})
+	if _, err := tool.Call(ctx, other, &actool.ToolContext{ToolUseID: "toolu_123"}); err != nil {
+		t.Fatalf("other command returned Go error: %v", err)
+	}
+	if runner.req.ExecID == first {
+		t.Fatalf("different command reused exec_id %q", first)
+	}
+}
+
+func TestFormatSandboxExecResultMarksCached(t *testing.T) {
+	res := formatSandboxExecResult(sandbox.ExecResponse{Stdout: "out", Cached: true}, nil)
+	if !strings.Contains(res.Flatten(), "replayed cached result") {
+		t.Fatalf("cached result not marked: %q", res.Flatten())
 	}
 }

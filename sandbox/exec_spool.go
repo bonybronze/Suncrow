@@ -34,6 +34,7 @@ type execSpool struct {
 type execSpoolEntry struct {
 	TaskID      string       `json:"task_id"`
 	ExecID      string       `json:"exec_id"`
+	RequestHash string       `json:"request_hash,omitempty"`
 	CompletedAt time.Time    `json:"completed_at"`
 	Response    ExecResponse `json:"response"`
 }
@@ -71,33 +72,41 @@ func (s *execSpool) path(taskID, execID string) (string, error) {
 	return filepath.Join(s.dir, taskID, execID+".json"), nil
 }
 
-func (s *execSpool) load(taskID, execID string, now time.Time) (ExecResponse, bool) {
+func (s *execSpool) load(taskID, execID, requestHash string, now time.Time) (ExecResponse, bool, error) {
 	if s == nil {
-		return ExecResponse{}, false
+		return ExecResponse{}, false, nil
 	}
 	p, err := s.path(taskID, execID)
 	if err != nil {
-		return ExecResponse{}, false
+		return ExecResponse{}, false, nil
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return ExecResponse{}, false
+		return ExecResponse{}, false, nil
 	}
 	var entry execSpoolEntry
 	if err := json.Unmarshal(raw, &entry); err != nil {
-		return ExecResponse{}, false
+		return ExecResponse{}, false, nil
 	}
 	if entry.TaskID != taskID || entry.ExecID != execID {
-		return ExecResponse{}, false
+		return ExecResponse{}, false, nil
 	}
 	if now.Sub(entry.CompletedAt) >= s.ttl {
 		_ = os.Remove(p)
-		return ExecResponse{}, false
+		return ExecResponse{}, false, nil
 	}
-	return entry.Response, true
+	if entry.RequestHash == "" {
+		// Spool file written before request hashes existed: its command cannot
+		// be verified, so re-run instead of replaying an unverified result.
+		return ExecResponse{}, false, nil
+	}
+	if entry.RequestHash != requestHash {
+		return ExecResponse{}, false, fmt.Errorf("%w: spooled exec_id %q belongs to a different request", ErrExecConflict, execID)
+	}
+	return entry.Response, true, nil
 }
 
-func (s *execSpool) store(taskID, execID string, resp ExecResponse, now time.Time) error {
+func (s *execSpool) store(taskID, execID, requestHash string, resp ExecResponse, now time.Time) error {
 	if s == nil {
 		return nil
 	}
@@ -109,7 +118,7 @@ func (s *execSpool) store(taskID, execID string, resp ExecResponse, now time.Tim
 		return err
 	}
 	raw, err := json.Marshal(execSpoolEntry{
-		TaskID: taskID, ExecID: execID, CompletedAt: now, Response: resp,
+		TaskID: taskID, ExecID: execID, RequestHash: requestHash, CompletedAt: now, Response: resp,
 	})
 	if err != nil {
 		return err

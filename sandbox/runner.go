@@ -154,7 +154,8 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("[runner] task %s: dropped %d invalid scope entries: %q", taskID, len(req.droppedScope), d)
 	}
-	entry, leader, err := rs.execs.begin(r.Context(), execCacheKey(taskID, req.ExecID))
+	requestHash := ExecRequestHash(req)
+	entry, leader, err := rs.execs.begin(r.Context(), execCacheKey(taskID, req.ExecID), requestHash)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			// The caller went away while waiting for the in-flight execution.
@@ -170,7 +171,13 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.ExecID != "" && rs.spool != nil {
-		if cached, ok := rs.spool.load(taskID, req.ExecID, time.Now()); ok {
+		cached, ok, serr := rs.spool.load(taskID, req.ExecID, requestHash, time.Now())
+		if serr != nil {
+			rs.execs.complete(entry, ExecResponse{}, serr)
+			rs.writeBackendErr(w, serr)
+			return
+		}
+		if ok {
 			cached.Cached = true
 			rs.execs.complete(entry, cached, nil)
 			writeRunnerJSON(w, http.StatusOK, cached)
@@ -179,7 +186,7 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := rs.backend.Exec(r.Context(), taskID, req)
 	if err == nil && req.ExecID != "" && rs.spool != nil {
-		if serr := rs.spool.store(taskID, req.ExecID, res, time.Now()); serr != nil {
+		if serr := rs.spool.store(taskID, req.ExecID, requestHash, res, time.Now()); serr != nil {
 			log.Printf("[runner] task %s: persist exec_id=%s result: %v", taskID, req.ExecID, serr)
 		}
 	}
@@ -231,6 +238,8 @@ func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 		writeRunnerErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrTaskNetworkPoolExhausted):
 		writeRunnerError(w, http.StatusServiceUnavailable, runnerCodeTaskNetworkPoolExhausted, err.Error())
+	case errors.Is(err, ErrExecConflict):
+		writeRunnerError(w, http.StatusConflict, runnerCodeExecConflict, err.Error())
 	default:
 		log.Printf("[runner] backend error: %v", err)
 		writeRunnerErr(w, http.StatusInternalServerError, fmt.Sprintf("runner error: %v", err))

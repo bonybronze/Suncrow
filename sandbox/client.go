@@ -117,6 +117,16 @@ func runnerHTTPError(status int, raw []byte) error {
 	case http.StatusNotFound:
 		return fmt.Errorf("%w: %s", ErrNotFound, msg)
 	case http.StatusConflict:
+		var envelope struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		if json.Unmarshal(raw, &envelope) == nil && envelope.Code == runnerCodeExecConflict {
+			if strings.TrimSpace(envelope.Error) != "" {
+				msg = strings.TrimSpace(envelope.Error)
+			}
+			return fmt.Errorf("%w: %s", ErrExecConflict, msg)
+		}
 		return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
 	case http.StatusNotImplemented:
 		return fmt.Errorf("%w: %s", ErrUnsupported, msg)
