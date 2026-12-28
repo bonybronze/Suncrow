@@ -49,7 +49,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 			}
 			return SandboxEgressPolicy(ctx)
 		}
-		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, dialer)
+		dialer = SandboxScopeDialContextWithProxy("WebFetch", policyFn, proxy, dialer)
 		checkRedirect = sandboxRedirectCheckDynamic(policyFn, checkRedirect)
 		disableDirect = true
 	}
