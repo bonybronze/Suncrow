@@ -24,7 +24,7 @@ func (s *Server) listScanNodes(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.enrichScanNodes(items)
+	s.enrichScanNodes(r.Context(), items)
 	stats, _ := store.ScanNodeStatsCtx(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes": items, "count": len(items), "stats": stats,
@@ -43,7 +43,7 @@ func (s *Server) getScanNode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	node, err := store.GetScanNode(id)
+	node, err := store.GetScanNodeCtx(r.Context(), id)
 	if errors.Is(err, db.ErrScanNodeNotFound) {
 		writeErr(w, http.StatusNotFound, "scan node not found")
 		return
@@ -52,8 +52,8 @@ func (s *Server) getScanNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.enrichOneScanNode(node)
-	events, err := store.ListScanNodeEvents(id, 100)
+	s.enrichOneScanNode(r.Context(), node)
+	events, err := store.ListScanNodeEventsCtx(r.Context(), id, 100)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -72,12 +72,12 @@ func (s *Server) listScanNodeEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := store.GetScanNode(id); errors.Is(err, db.ErrScanNodeNotFound) {
+	if _, err := store.GetScanNodeCtx(r.Context(), id); errors.Is(err, db.ErrScanNodeNotFound) {
 		writeErr(w, http.StatusNotFound, "scan node not found")
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	events, err := store.ListScanNodeEvents(id, limit)
+	events, err := store.ListScanNodeEventsCtx(r.Context(), id, limit)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -189,7 +189,7 @@ func (s *Server) setScanNodeDesired(w http.ResponseWriter, r *http.Request, desi
 		}
 		return
 	}
-	node, _ := store.GetScanNode(id)
+	node, _ := store.GetScanNodeCtx(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]any{"node": node})
 }
 
@@ -236,7 +236,7 @@ func (s *Server) rotateScanNodeToken(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	node, _ := store.GetScanNode(id)
+	node, _ := store.GetScanNodeCtx(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]any{"node_token": token, "node": node})
 }
 

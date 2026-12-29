@@ -12,7 +12,7 @@ import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import type { PostexSession } from "@/lib/types";
 
-export function AccessTab({ taskId }: { taskId: string }) {
+export function AccessTab({ taskId, terminal = false }: { taskId: string; terminal?: boolean }) {
   const [sessions, setSessions] = React.useState<PostexSession[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -45,8 +45,9 @@ export function AccessTab({ taskId }: { taskId: string }) {
 
   React.useEffect(() => {
     void load();
-    return setVisibleInterval(() => void load(true), 15000);
-  }, [load]);
+    if (terminal) return;
+    return setVisibleInterval(() => load(true), 15000);
+  }, [load, terminal]);
 
   return (
     <div className="space-y-3">

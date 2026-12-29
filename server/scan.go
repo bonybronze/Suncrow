@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -66,7 +67,7 @@ func (s *Server) getScanJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	job, err := store.GetScanJob(id)
+	job, err := store.GetScanJobCtx(r.Context(), id)
 	if errors.Is(err, db.ErrScanJobNotFound) {
 		writeErr(w, http.StatusNotFound, "scan job not found")
 		return
@@ -75,12 +76,12 @@ func (s *Server) getScanJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	steps, err := store.ListScanJobSteps(id)
+	steps, err := store.ListScanJobStepsCtx(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	items, err := store.ListScanJobWorkItems(id)
+	items, err := store.ListScanJobWorkItemsCtx(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -113,10 +114,10 @@ func (s *Server) listScanJobSteps(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !scanJobExists(w, store, id) {
+	if !scanJobExists(r.Context(), w, store, id) {
 		return
 	}
-	steps, err := store.ListScanJobSteps(id)
+	steps, err := store.ListScanJobStepsCtx(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -135,10 +136,10 @@ func (s *Server) listScanJobWorkItems(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !scanJobExists(w, store, id) {
+	if !scanJobExists(r.Context(), w, store, id) {
 		return
 	}
-	items, err := store.ListScanJobWorkItems(id)
+	items, err := store.ListScanJobWorkItemsCtx(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -155,8 +156,8 @@ func scanJobID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return id, true
 }
 
-func scanJobExists(w http.ResponseWriter, store *db.ScanStore, id int64) bool {
-	exists, err := store.ScanJobExists(id)
+func scanJobExists(ctx context.Context, w http.ResponseWriter, store *db.ScanStore, id int64) bool {
+	exists, err := store.ScanJobExistsCtx(ctx, id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return false

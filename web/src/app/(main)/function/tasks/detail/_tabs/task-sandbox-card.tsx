@@ -25,7 +25,7 @@ import type { SandboxContainerInfo, SandboxTaskStatusResponse } from "@/lib/type
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/providers/auth-provider";
 
-export function TaskSandboxCard({ taskId }: { taskId: string }) {
+export function TaskSandboxCard({ taskId, terminal = false }: { taskId: string; terminal?: boolean }) {
   const { can } = useAuth();
   const canOperate = can("operate");
   const [status, setStatus] = React.useState<SandboxTaskStatusResponse | null>(null);
@@ -61,8 +61,9 @@ export function TaskSandboxCard({ taskId }: { taskId: string }) {
     setAction(null);
     void load(false);
     void load(true);
+    if (terminal) return;
     return setVisibleInterval(() => load(true), 8000);
-  }, [load]);
+  }, [load, terminal]);
 
   // A sandbox-off deployment has no per-task containers; keep the tab clean.
   if (status && status.mode === "off") return null;

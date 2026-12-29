@@ -30,6 +30,7 @@ export type TaskDetailState = {
 
 export type TaskDetailAction =
   | RequestAction<TaskDetailRequest>
+  | { type: "detailReset" }
   | { type: "detailChanged"; patch: Partial<TaskDetailTask> }
   | { type: "pendingSummaryLoaded"; summary: InterceptPendingSummary }
   | { type: "profilesLoaded"; profiles: LLMProfile[] };
@@ -45,6 +46,8 @@ export function taskDetailReducer(state: TaskDetailState, action: TaskDetailActi
   if (isRequestAction<TaskDetailRequest>(action))
     return setSlice(state, "requests", requestReducer(state.requests, action));
   switch (action.type) {
+    case "detailReset":
+      return { ...state, detail: initialTaskDetailState.detail };
     case "detailChanged":
       return setSlice(state, "detail", mergePatch(state.detail, action.patch));
     case "pendingSummaryLoaded":

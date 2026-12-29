@@ -70,7 +70,7 @@ function stateView(status: TaskBudgetStatus): { label: string; cls: string } {
   }
 }
 
-export function TaskBudgetCard({ taskId }: { taskId: string }) {
+export function TaskBudgetCard({ taskId, terminal = false }: { taskId: string; terminal?: boolean }) {
   const [status, setStatus] = React.useState<TaskBudgetStatus | null>(null);
   const [editing, setEditing] = React.useState(false);
   const [tokens, setTokens] = React.useState("0");
@@ -92,8 +92,9 @@ export function TaskBudgetCard({ taskId }: { taskId: string }) {
     setStatus(null);
     setEditing(false);
     void load();
-    return setVisibleInterval(() => void load(), 5000);
-  }, [load]);
+    if (terminal) return;
+    return setVisibleInterval(() => load(), 5000);
+  }, [load, terminal]);
 
   function beginEdit() {
     setTokens(String(status?.override_tokens ?? 0));

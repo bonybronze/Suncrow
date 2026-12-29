@@ -52,6 +52,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { updateQuery } from "@/lib/navigation";
+import { setVisibleInterval } from "@/lib/polling";
 import type {
   Company,
   ProxyAccessAuditItem,
@@ -140,7 +141,7 @@ export default function ProxyNodesPage() {
         const parsedCompany = Number(companyId);
         const cid =
           companyId !== "all" && Number.isSafeInteger(parsedCompany) && parsedCompany > 0 ? parsedCompany : undefined;
-        const [nodeResp, summaryResp, companyResp] = await Promise.all([
+        const [nodeResp, summaryResp] = await Promise.all([
           api.proxyNodes({
             company_id: cid,
             q: query.trim() || undefined,
@@ -151,7 +152,6 @@ export default function ProxyNodesPage() {
             offset: (page - 1) * pageSize,
           }),
           api.proxySummary(cid),
-          api.companies(),
         ]);
         if (seq !== loadSeq.current) return;
         const nextNodes = nodeResp.items ?? [];
@@ -169,7 +169,6 @@ export default function ProxyNodesPage() {
           return next.size === current.size ? current : next;
         });
         setSummary(summaryResp);
-        setCompanies(companyResp ?? []);
       } catch (err) {
         if (seq !== loadSeq.current) return;
         toast.error(t("Failed to load proxy nodes: {error}", { error: (err as Error).message }));
@@ -189,11 +188,21 @@ export default function ProxyNodesPage() {
     void load();
   }, [load]);
 
+  // The company filter options rarely change; keep them off the 10s node poll.
   React.useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load(true);
-    }, 10_000);
-    return () => window.clearInterval(timer);
+    const refreshCompanies = () =>
+      api
+        .companies()
+        .then((items) => setCompanies(items ?? []))
+        .catch(() => {
+          // Keep the previous options; the next slow poll retries.
+        });
+    void refreshCompanies();
+    return setVisibleInterval(refreshCompanies, 60_000);
+  }, []);
+
+  React.useEffect(() => {
+    return setVisibleInterval(() => load(true), 10_000);
   }, [load]);
 
   const filterKey = `${companyId}:${query}:${status}:${mode}:${channel}`;
@@ -1452,10 +1461,7 @@ function EnrollmentDialog({
   React.useEffect(() => {
     if (!nodeId) return;
     void refreshLiveNode();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void refreshLiveNode();
-    }, 4000);
-    return () => window.clearInterval(timer);
+    return setVisibleInterval(() => refreshLiveNode(), 4000);
   }, [nodeId, refreshLiveNode]);
 
   async function copyCommand(kind: string, command: string) {

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -220,6 +221,15 @@ WHERE kind='scan_job_finished' AND snapshot->>'job_id'=$1`, fmt.Sprint(job.ID)).
 	}
 	if filteredTotal != 1 || len(filtered) != 1 || filtered[0]["engine"] != "httpx" {
 		t.Fatalf("filtered observations total=%d rows=%+v", filteredTotal, filtered)
+	}
+	filteredPage, err := store.ListScanJobObservationsFilteredPageCtx(context.Background(), job.ID, ScanObservationFilter{
+		Kind: "service", Engine: "httpx", Limit: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filteredPage) != len(filtered) || filteredPage[0]["id"] != filtered[0]["id"] {
+		t.Fatalf("filtered page mismatch: page=%+v full=%+v", filteredPage, filtered)
 	}
 	multiEngine, multiTotal, err := store.ListScanJobObservationsFiltered(job.ID, ScanObservationFilter{
 		Engine: "nuclei,httpx", Limit: 10,

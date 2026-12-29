@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -213,7 +214,7 @@ func (s *Server) listScanJobObservations(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if !scanJobExists(w, store, id) {
+	if !scanJobExists(r.Context(), w, store, id) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -230,10 +231,10 @@ func (s *Server) listScanJobObservations(w http.ResponseWriter, r *http.Request)
 		Offset:   offset,
 	}
 	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "csv") {
-		writeScanObservationsCSV(w, store, id, filter)
+		writeScanObservationsCSV(r.Context(), w, store, id, filter)
 		return
 	}
-	items, total, err := store.ListScanJobObservationsFiltered(id, filter)
+	items, total, err := store.ListScanJobObservationsFilteredCtx(r.Context(), id, filter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -241,19 +242,32 @@ func (s *Server) listScanJobObservations(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"observations": items, "count": len(items), "total": total})
 }
 
-func writeScanObservationsCSV(w http.ResponseWriter, store *db.ScanStore, jobID int64, filter db.ScanObservationFilter) {
+func writeScanObservationsCSV(ctx context.Context, w http.ResponseWriter, store *db.ScanStore, jobID int64, filter db.ScanObservationFilter) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="scan-job-%d-observations.csv"`, jobID))
 	writer := csv.NewWriter(w)
 	_ = writer.Write([]string{"id", "kind", "asset_key", "engine", "observed_at", "run_id", "record_hash", "data"})
 	const pageSize = 500
 	const maxRows = 50000
+	total := -1
 	for offset := 0; offset < maxRows; offset += pageSize {
 		page := filter
 		page.Limit = pageSize
 		page.Offset = offset
-		items, total, err := store.ListScanJobObservationsFiltered(jobID, page)
+		var (
+			items []map[string]any
+			err   error
+		)
+		if total < 0 {
+			items, total, err = store.ListScanJobObservationsFilteredCtx(ctx, jobID, page)
+		} else {
+			items, err = store.ListScanJobObservationsFilteredPageCtx(ctx, jobID, page)
+		}
 		if err != nil {
+			writer.Flush()
+			return
+		}
+		if ctx.Err() != nil {
 			writer.Flush()
 			return
 		}
@@ -303,10 +317,10 @@ func (s *Server) diffScanJobAssets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "base must differ from the current scan job")
 		return
 	}
-	if !scanJobExists(w, store, id) {
+	if !scanJobExists(r.Context(), w, store, id) {
 		return
 	}
-	baseExists, err := store.ScanJobExists(baseID)
+	baseExists, err := store.ScanJobExistsCtx(r.Context(), baseID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -329,7 +343,7 @@ func (s *Server) diffScanJobAssets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "field is too long")
 		return
 	}
-	diff, err := store.DiffScanJobAssetsFiltered(id, baseID, limit, change, field)
+	diff, err := store.DiffScanJobAssetsFilteredCtx(r.Context(), id, baseID, limit, change, field)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -348,7 +362,7 @@ func (s *Server) listScanJobCandidates(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !scanJobExists(w, store, id) {
+	if !scanJobExists(r.Context(), w, store, id) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -358,7 +372,7 @@ func (s *Server) listScanJobCandidates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeDuplicates := r.URL.Query().Get("include_duplicates") == "1"
-	items, err := store.ListScanJobCandidatesFiltered(id, limit, category, includeDuplicates)
+	items, err := store.ListScanJobCandidatesFilteredCtx(r.Context(), id, limit, category, includeDuplicates)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -377,10 +391,10 @@ func (s *Server) listScanJobArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !scanJobExists(w, store, id) {
+	if !scanJobExists(r.Context(), w, store, id) {
 		return
 	}
-	items, err := store.ListScanArtifacts(id)
+	items, err := store.ListScanArtifactsCtx(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

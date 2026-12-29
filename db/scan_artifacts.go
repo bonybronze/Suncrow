@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -123,7 +124,12 @@ func sanitizeArtifactName(name string) string {
 
 // ListScanArtifacts returns artifacts for a job.
 func (s *ScanStore) ListScanArtifacts(jobID int64) ([]scan.Artifact, error) {
-	rows, err := s.db.Query(`
+	return s.ListScanArtifactsCtx(context.Background(), jobID)
+}
+
+// ListScanArtifactsCtx is ListScanArtifacts with request cancellation.
+func (s *ScanStore) ListScanArtifactsCtx(ctx context.Context, jobID int64) ([]scan.Artifact, error) {
+	rows, err := s.db.QueryContext(ctx, `
 SELECT id, job_id, run_id, work_item_id, kind, filename, content_type,
        size_bytes, sha256, storage_path, created_at
 FROM scan_artifacts WHERE job_id=$1 ORDER BY id DESC`, jobID)

@@ -57,7 +57,7 @@ function scopeSummary(binding: TaskExecutionBinding | null): string {
   return [...domains, ...cidrs].slice(0, 8).join(", ") + (domains.length + cidrs.length > 8 ? " …" : "");
 }
 
-export function ExecutionTab({ taskId }: { taskId: string }) {
+export function ExecutionTab({ taskId, terminal = false }: { taskId: string; terminal?: boolean }) {
   const [binding, setBinding] = React.useState<TaskExecutionBinding | null>(null);
   const [nodes, setNodes] = React.useState<ProxyNode[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -339,7 +339,7 @@ export function ExecutionTab({ taskId }: { taskId: string }) {
         <p className="text-muted-foreground text-sm">{t("The previous token is no longer valid.")}</p>
       )}
 
-      <TaskSandboxCard taskId={taskId} />
+      <TaskSandboxCard taskId={taskId} terminal={terminal} />
 
       <PreflightDialog
         open={preflightOpen}

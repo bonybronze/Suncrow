@@ -214,7 +214,7 @@ export function C2Workspace({
 
   React.useEffect(() => {
     if (!status?.enabled) return;
-    return setVisibleInterval(() => void load(true), 20000);
+    return setVisibleInterval(() => load(true), 20000);
   }, [status?.enabled, load]);
 
   const callProvider = async (provider: C2Provider, kind: "test" | "sync") => {

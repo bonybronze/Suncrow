@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -292,11 +293,16 @@ UPDATE scan_node_commands SET status=$1, error=$2, finished_at=now() WHERE id=$3
 
 // LatestScanNodeCommands returns the newest command per node for list rendering.
 func (s *ScanStore) LatestScanNodeCommands(nodeIDs []int64) (map[int64]scan.NodeCommand, error) {
+	return s.LatestScanNodeCommandsCtx(context.Background(), nodeIDs)
+}
+
+// LatestScanNodeCommandsCtx is LatestScanNodeCommands with request cancellation.
+func (s *ScanStore) LatestScanNodeCommandsCtx(ctx context.Context, nodeIDs []int64) (map[int64]scan.NodeCommand, error) {
 	out := map[int64]scan.NodeCommand{}
 	if len(nodeIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT DISTINCT ON (node_id) `+nodeCommandCols+`
 FROM scan_node_commands
 WHERE node_id = ANY($1::bigint[])
@@ -317,10 +323,15 @@ ORDER BY node_id, id DESC`, nodeIDs)
 
 // ListScanNodeCommands returns recent command history for one node.
 func (s *ScanStore) ListScanNodeCommands(nodeID int64, limit int) ([]scan.NodeCommand, error) {
+	return s.ListScanNodeCommandsCtx(context.Background(), nodeID, limit)
+}
+
+// ListScanNodeCommandsCtx is ListScanNodeCommands with request cancellation.
+func (s *ScanStore) ListScanNodeCommandsCtx(ctx context.Context, nodeID int64, limit int) ([]scan.NodeCommand, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT `+nodeCommandCols+`
 FROM scan_node_commands WHERE node_id=$1 ORDER BY id DESC LIMIT $2`, nodeID, limit)
 	if err != nil {

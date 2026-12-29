@@ -140,7 +140,7 @@ export function C2SessionDetail() {
 
   React.useEffect(() => {
     if (!session) return;
-    return setVisibleInterval(() => void load(true), 15000);
+    return setVisibleInterval(() => load(true), 15000);
   }, [session, load]);
 
   React.useEffect(() => {

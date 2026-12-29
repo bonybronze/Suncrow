@@ -872,7 +872,7 @@ export default function FindingsPage() {
   // current page, so they stay exact.
   React.useEffect(() => {
     void loadStats();
-    return setVisibleInterval(() => void loadStats(), 30_000);
+    return setVisibleInterval(() => loadStats(), 30_000);
   }, [loadStats]);
 
   React.useEffect(() => {

@@ -478,7 +478,7 @@ function BroadcastRow({
   );
 }
 
-export function BroadcastTab({ taskId }: { taskId: string }) {
+export function BroadcastTab({ taskId, terminal = false }: { taskId: string; terminal?: boolean }) {
   const [state, dispatch] = React.useReducer(broadcastTabReducer, initialBroadcastTabState);
   const { filters, pagination, live, feed, now } = state;
   const { kinds, queryInput, query, order } = filters;
@@ -552,7 +552,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
           // Polling is best-effort: keep the last successful broadcast content and retry automatically next round.
         });
     void load();
-    if (!live) {
+    if (!live || terminal) {
       return () => {
         alive = false;
       };
@@ -562,7 +562,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
       alive = false;
       stopPolling();
     };
-  }, [taskId, page, size, kinds, query, order, live, atLive]);
+  }, [taskId, page, size, kinds, query, order, live, atLive, terminal]);
 
   const toggleKind = (kind: ExploreKind) => {
     dispatch({ type: "kindToggled", kind });

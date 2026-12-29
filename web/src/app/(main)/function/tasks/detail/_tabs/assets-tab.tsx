@@ -296,7 +296,15 @@ function AddTaskAssetsSheet({
   );
 }
 
-export function AssetsTab({ taskId, assetRefs }: { taskId: string; assetRefs?: TaskAssetRefItem[] }) {
+export function AssetsTab({
+  taskId,
+  assetRefs,
+  terminal = false,
+}: {
+  taskId: string;
+  assetRefs?: TaskAssetRefItem[];
+  terminal?: boolean;
+}) {
   const [state, dispatch] = React.useReducer(assetsTabReducer, initialAssetsTabState);
   const { filters, pagination, list, listMeta, dialogs } = state;
   const { tab, query } = filters;
@@ -346,13 +354,13 @@ export function AssetsTab({ taskId, assetRefs }: { taskId: string; assetRefs?: T
     };
     // Debounce DSL keystrokes; plain (re)loads and polling run immediately.
     const debounce = setTimeout(() => void load(), dsl ? 400 : 0);
-    const stopPolling = setVisibleInterval(() => void load(), 10_000);
+    const stopPolling = terminal ? () => undefined : setVisibleInterval(() => load(), 10_000);
     return () => {
       active = false;
       clearTimeout(debounce);
       stopPolling();
     };
-  }, [page, query, refreshKey, size, tab, taskId]);
+  }, [page, query, refreshKey, size, tab, taskId, terminal]);
 
   React.useEffect(() => {
     const maxPage = Math.max(0, Math.ceil(total / size) - 1);

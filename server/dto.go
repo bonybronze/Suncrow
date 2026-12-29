@@ -53,7 +53,8 @@ type TaskDTO struct {
 	LastActivity              int64              `json:"last_activity_unix"` // unix seconds of the last activity (0 if none)
 	Paused                    bool               `json:"paused"`
 	Queued                    bool               `json:"queued"`
-	Tokens                    TokenTotalDTO      `json:"tokens"` // whole-task token consumption
+	EngineMode                string             `json:"engine_mode,omitempty"` // detail only; list rows omit it
+	Tokens                    TokenTotalDTO      `json:"tokens"`                // whole-task token consumption
 	GoalsTotal                int                `json:"goals_total"`
 	GoalsMet                  int                `json:"goals_met"`
 	InFlight                  int                `json:"in_flight"`                // number of running Workers (intents with state=running)

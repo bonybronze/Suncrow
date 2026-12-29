@@ -84,7 +84,8 @@ export type OverviewTabState = {
 
 export type OverviewTabAction =
   | RequestAction<OverviewSection>
-  | { type: "overviewLoaded"; task: Task | null; intents: TaskNode[]; findings: Finding[] }
+  | { type: "intentsLoaded"; intents: TaskNode[] }
+  | { type: "findingsLoaded"; findings: Finding[] }
   | { type: "taskUpdated"; task: Task }
   | { type: "coverageLoaded"; coverage: TaskCoverage }
   | { type: "tokensLoaded"; models: ModelTokenStat[] }
@@ -131,16 +132,10 @@ export function overviewTabReducer(state: OverviewTabState, action: OverviewTabA
     return setSlice(state, "requests", requestReducer(state.requests, action));
   }
   switch (action.type) {
-    case "overviewLoaded":
-      return {
-        ...state,
-        data: {
-          ...state.data,
-          task: action.task,
-          intents: action.intents,
-          findings: action.findings,
-        },
-      };
+    case "intentsLoaded":
+      return { ...state, data: { ...state.data, intents: action.intents } };
+    case "findingsLoaded":
+      return { ...state, data: { ...state.data, findings: action.findings } };
     case "taskUpdated":
       return { ...state, data: { ...state.data, task: action.task } };
     case "coverageLoaded":

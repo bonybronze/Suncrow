@@ -167,7 +167,7 @@ export function WebShellWorkspace() {
 
   React.useEffect(() => {
     if (!status?.enabled) return;
-    return setVisibleInterval(() => void load(true), 20000);
+    return setVisibleInterval(() => load(true), 20000);
   }, [status?.enabled, load]);
 
   // Resolve a deep-linked session (?session=) to its connection when ?id= is absent.
@@ -220,7 +220,7 @@ export function WebShellWorkspace() {
       ["queued", "dispatching", "running", "awaiting_approval", "cancelling"].includes(a.status),
     );
     if (!live) return;
-    return setVisibleInterval(() => void loadActions(), 3000);
+    return setVisibleInterval(() => loadActions(), 3000);
   }, [actions, selectedSession, loadActions]);
 
   const refreshFromEvent = React.useCallback(() => {

@@ -1035,6 +1035,28 @@ docker compose exec -T postgres psql -U suncrow -d suncrow -P pager=off
 
 **A.7 阶段结论**：方案内的 P0/P1 热路径与轮询治理已全部落地；本轮新增 21 个 context 版本、2 个契约测试，修正 6 类“可见性 / 终态 / 缓存 / 竞态”残留。未新增索引、未删除历史数据、未改 Planner 状态机语义。后续如果继续优化，仍按 5.9 / 5.11 的证据门槛推进（先建观察窗口，再决定关联表收敛与索引调整）。
 
+### A.8 落地后持续 review（第 64–76 轮，2026-12-29）
+
+本段继续检查“已落地优化是否引入新竞态、是否遗漏同一类调用方”。重点覆盖任务切换、SSE 回调身份、轮询回调返回值、导出分页和扫描节点请求取消。
+
+| 轮次 | 关注面 | 结论 / 新发现 | 落点 |
+| ---: | --- | --- | --- |
+| 64 | 任务详情任务切换 | `taskTerminalRef` 只有布尔值：从终态任务切到非终态任务时，旧终态会先阻止新任务首次加载，且页面可能保留旧任务 DTO；改为按 task id 记录终态，并新增 `detailReset` 清空详情，保留全局 profiles | `web/.../tasks/detail/page.tsx`、`task-detail.reducer.ts`、新增 reducer 测试 |
+| 65 | SSE 恢复与旧连接竞态 | 抽取 `openTaskStream` 后，旧 EventSource / 异步 LLM resolution 回调可能在切换任务或终态关闭后继续写状态；增加连接身份判断 `esRef.current === es`、`streamReadyRef`、task-id-aware 终态恢复条件，确保只在当前任务已 bootstrap 后重连 | `sessions-tab.tsx` |
+| 66 | 轮询串行语义调用方 | `setVisibleInterval` 会 await Promise 防止重叠，但 15 处调用写成 `() => void load()`，实际把 Promise 丢弃；全部改为返回请求 Promise，慢请求期间不再叠发下一轮 | 任务 / 资产 / 发现 / Access / 侧边问答 / 审批 / 系统 LLM 页面 |
+| 67 | 扫描节点部署弹窗 | `existingNodeIDs` 与内联 `onEnrolled` 随页面 5 秒轮询变化，导致等待注册的 effect 反复重启；且页面轮询先看到新节点后会把新节点并入基线造成永远匹配不到；改为发 token 时冻结基线，并用 ref 读取最新回调，effect 只依赖本次发 token 生命周期 | `scan/nodes/page.tsx` |
+| 68 | 首页最近活动 | `ActivityLatest` 仍投影 `metadata` / `parts` 等大 JSONB；首页只用 worker / kind / tool / summary / time，改为轻量列投影并在 store 层限制 2000 行；补测试确认不泄漏重列 | `db/exploration.go`、`db/activity_page_test.go` |
+| 69 | 扫描节点查询取消 | 节点页 5 秒轮询、节点详情 4 秒轮询仍调用无 context 的 `GetScanNode / ListScanNodeEvents / LatestScanNodeCommands / ListScanNodeCommands / ScanNodeWorkloads`；新增 Ctx 版本并贯通 `enrichScanNodes / enrichOneScanNode`，客户端断开后不继续占用连接 | `db/scan_nodes.go`、`db/scan_node_lifecycle.go`、`server/scan_node*_api.go` |
+| 70 | 扫描观测 CSV 导出 | 导出每页都调用带 `COUNT(*)` 的查询，5 万行会重复约 100 次全量计数；拆出无 count 的 page 查询，第一页取一次 total，后续只取页；补 page 与完整查询一致性测试 | `db/scan_jobs.go`、`server/scan_jobs_api.go`、`db/scan_execution_test.go` |
+| 71 | 扫描节点页渲染与 token 过期 | 节点 5 秒轮询每次 set 新数组导致整页重渲染；增加快照签名去重，同时保留 30 秒本地时钟刷新 token 过期状态，避免去重后 token 状态长期不更新 | `scan/nodes/page.tsx` |
+| 72 | 扫描作业列表空闲轮询 | 详情已按 active 停止，但列表仍永久 5 秒；改为存在 queued / running / cancelling 作业时 5 秒，否则 15 秒 | `scan/jobs/page.tsx` |
+| 73 | 任务引擎模式一致性 | `/api/stats` 与 `/api/tasks/{id}` 的 `taskEngineMode` 原来分别读取 `ActiveLLMCalls`，存在同一次响应内 `stalled` 与 `engine_mode` 使用不同快照的窄窗口；改为传入同一份 running / activeCalls / inFlight / last，避免重复读取 | `server/server.go` |
+| 74 | 活动历史读取取消 | 会话 bootstrap / scroll-up 的 `CurrentMainSeg / ActivityMaxID / ActivityPage / ActivityPageForTerminalIntent / GetNodeWithSources` 仍未传 context；全部增加 Ctx 版本并接入 `r.Context()` | `db/exploration.go`、`server/server.go` |
+| 75 | 阻塞意图批量重跑取消 | `BlockedIntentSnapshots / ReopenBlockedIntents` 增加 Ctx 并在 handler 传入请求 context；回滚仍走独立恢复路径，不因客户端断开而丢失回滚 | `db/exploration.go`、`server/server.go` |
+| 76 | 全量回归 | Kali `go build ./...`、`go vet ./db ./server` 通过；真实 PostgreSQL 临时库 `go test ./db ./server -count=1` 全通过（db 约 500s、server 约 196s）；Windows `tsc --noEmit`、Biome error 级、polling 11/11 通过 | 全仓库 |
+
+**A.8 阶段结论**：本轮新增的主要收益是防止“慢请求叠发 + 旧任务串状态”，并去掉导出逐页重复计数与最近活动大字段传输。未改数据库 schema，仅在已有 `0180` 迁移上保留扫描活跃租约索引。前端旧 `dashboard-page.reducer.test.mjs` 仍有 2 个与本次无关的 action 名漂移失败（测试使用 `liveLoaded / opsLoaded`，reducer 已是 `livePatched / opsPatched`），未在本批改动范围内修改。
+
 ## 附录 B：ARTEX 上游近期更新评审（2026-12-26，保留）
 
 范围：`upstream/main` `5bac165c`，相对本地上次缓存 `9c5069c6`（12-17）共 429 个提交，其中 80 个功能提交。按 `docs/UPSTREAM.md`：不 merge，人工适配，提交信息记录上游 commit。以下只列对 Suncrow 有实际价值或容易被误判的。

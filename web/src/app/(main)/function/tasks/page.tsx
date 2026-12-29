@@ -1842,11 +1842,13 @@ function TaskArchivesPanel({ onChanged, canOperate }: { onChanged: () => void; c
     }
   }, [onChanged, page, pageSize, query, stateFilter]);
 
+  const hasProcessingArchive = archives.some((archive) => ARCHIVE_PROCESSING_STATES.has(archive.state));
   React.useEffect(() => {
     void load();
-    const stopPolling = setVisibleInterval(() => void load(), 2_000);
-    return stopPolling;
   }, [load]);
+  React.useEffect(() => {
+    return setVisibleInterval(() => load(), hasProcessingArchive ? 2_000 : 15_000);
+  }, [hasProcessingArchive, load]);
 
   const selectable = React.useMemo(
     () => archives.filter((archive) => !ARCHIVE_PROCESSING_STATES.has(archive.state)),

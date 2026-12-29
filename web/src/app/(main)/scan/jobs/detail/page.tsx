@@ -179,6 +179,8 @@ export default function ScanJobDetailPage() {
     setLoading(true);
     void load();
   }, [load]);
+  const jobActive =
+    job !== null && (job.status === "queued" || job.status === "running" || job.status === "cancelling");
 
   const exportObservations = React.useCallback(async () => {
     try {
@@ -200,7 +202,10 @@ export default function ScanJobDetailPage() {
       toast.error((err as Error).message);
     }
   }, [jobID, obsView]);
-  React.useEffect(() => setVisibleInterval(load, 4000), [load]);
+  React.useEffect(() => {
+    if (!jobActive) return;
+    return setVisibleInterval(load, 4000);
+  }, [jobActive, load]);
 
   const jobAssetPlane = job?.asset_plane;
   const jobNetworkScopeID = job?.network_scope_id;
@@ -267,14 +272,10 @@ export default function ScanJobDetailPage() {
     setDiffFilter("all");
   }, [baseCandidates, baseJobID, job]);
 
-  React.useEffect(() => {
-    let cancelled = false;
-    if (!jobID || !baseJobID) {
-      setDiff(null);
-      setDiffLoading(false);
-      return;
-    }
-    const run = async (notify: boolean) => {
+  const diffSeq = React.useRef(0);
+  const runDiff = React.useCallback(
+    async (notify: boolean) => {
+      const seq = ++diffSeq.current;
       if (notify) {
         setDiff(null);
         setDiffLoading(true);
@@ -284,22 +285,29 @@ export default function ScanJobDetailPage() {
           change: diffFilter,
           field: diffField,
         });
-        if (!cancelled) setDiff(result.diff);
+        if (seq === diffSeq.current) setDiff(result.diff);
       } catch (err) {
-        if (notify && !cancelled) {
+        if (notify && seq === diffSeq.current) {
           toast.error(t("Failed to load asset changes: {error}", { error: (err as Error).message }));
         }
       } finally {
-        if (notify && !cancelled) setDiffLoading(false);
+        if (notify && seq === diffSeq.current) setDiffLoading(false);
       }
-    };
-    void run(true);
-    const stop = setVisibleInterval(() => run(false), 4000);
-    return () => {
-      cancelled = true;
-      stop();
-    };
-  }, [baseJobID, diffField, diffFilter, jobID]);
+    },
+    [baseJobID, diffField, diffFilter, jobID],
+  );
+  React.useEffect(() => {
+    if (!jobID || !baseJobID) {
+      setDiff(null);
+      setDiffLoading(false);
+      return;
+    }
+    void runDiff(true);
+  }, [baseJobID, jobID, runDiff]);
+  React.useEffect(() => {
+    if (!jobActive || !jobID || !baseJobID) return;
+    return setVisibleInterval(() => runDiff(false), 15000);
+  }, [baseJobID, jobActive, jobID, runDiff]);
 
   const act = async (key: string, fn: () => Promise<unknown>, ok: string) => {
     setBusy(key);

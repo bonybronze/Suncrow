@@ -129,7 +129,7 @@ export default function AccessOverviewPage() {
 
   React.useEffect(() => {
     if (!status?.enabled) return;
-    return setVisibleInterval(() => void load(true), 15000);
+    return setVisibleInterval(() => load(true), 15000);
   }, [status?.enabled, load]);
 
   const transportByConnection = React.useMemo(() => {

@@ -110,7 +110,7 @@ func (s *Server) scanNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeScanNodeErr(w, err)
 		return
 	}
-	s.enrichOneScanNode(updated)
+	s.enrichOneScanNode(r.Context(), updated)
 	if commands == nil {
 		commands = []scan.NodeCommand{}
 	}

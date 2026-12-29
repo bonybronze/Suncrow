@@ -170,7 +170,7 @@ export default function TrafficPage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
   React.useEffect(() => {
     let alive = true;
-    const load = () => {
+    const load = () =>
       api
         .traffic(page, size, applied.host, filters.method, applied.query, {
           body: applied.body,
@@ -189,19 +189,10 @@ export default function TrafficPage() {
         .catch(() => {
           // Keep the last successful snapshot during transient refresh failures.
         });
-      api
-        .trafficHosts()
-        .then((r) => {
-          if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
-        })
-        .catch(() => {
-          // Keep the last successful host list during transient refresh failures.
-        });
-    };
-    load();
+    void load();
     const stopPolling = setVisibleInterval(() => {
       if (page !== 0) return; // only auto-refresh the newest page
-      load();
+      return load();
     }, 5000);
     return () => {
       alive = false;
@@ -223,6 +214,27 @@ export default function TrafficPage() {
     list.reloadTick,
     companyId,
   ]);
+
+  // The distinct host list is global and changes rarely; keep it off the 5s
+  // traffic poll (it still reloads with the explicit manual refresh tick).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
+  React.useEffect(() => {
+    let alive = true;
+    const loadHosts = async () => {
+      try {
+        const r = await api.trafficHosts();
+        if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
+      } catch {
+        // Keep the last successful host list during transient refresh failures.
+      }
+    };
+    void loadHosts();
+    const stopPolling = setVisibleInterval(loadHosts, 60_000);
+    return () => {
+      alive = false;
+      stopPolling();
+    };
+  }, [list.reloadTick]);
 
   // Delete traffic for the current host filter (substring) or the checked
   // hosts (exact batch), then refetch.

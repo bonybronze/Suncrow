@@ -646,53 +646,70 @@ export function OverviewTab({ taskId, sharedTask }: { taskId: string; sharedTask
 
   React.useEffect(() => {
     let cancelled = false;
-    let loading = false;
+    let intentsLoading = false;
+    let findingsLoading = false;
+    let coverageLoading = false;
 
-    const load = async () => {
-      if (loading) return;
-      loading = true;
+    const loadIntents = async () => {
+      if (intentsLoading) return;
+      intentsLoading = true;
       try {
-        const [intentsResp, findingsResp] = await Promise.all([api.intents(taskId), api.findings(taskId)]);
-        if (cancelled) return;
-        dispatch({
-          type: "overviewLoaded",
-          task: sharedTaskRef.current,
-          intents: intentsResp,
-          findings: findingsResp,
-        });
-        // coverage is independent + may 503 when no asset store — fetch separately so
-        // its failure never blocks the others.
-        api
-          .taskCoverage(taskId)
-          .then((c) => {
-            if (!cancelled) dispatch({ type: "coverageLoaded", coverage: c });
-          })
-          .catch(() => {
-            // A transient coverage failure is retried by the next poll.
-          });
+        const intents = await api.intents(taskId);
+        if (!cancelled) dispatch({ type: "intentsLoaded", intents });
       } catch {
         // transient errors are ignored; the next poll will retry
       } finally {
-        loading = false;
+        intentsLoading = false;
       }
     };
 
-    void load();
+    const loadFindings = async () => {
+      if (findingsLoading) return;
+      findingsLoading = true;
+      try {
+        const findings = await api.findings(taskId);
+        if (!cancelled) dispatch({ type: "findingsLoaded", findings });
+      } catch {
+        // transient errors are ignored; the next poll will retry
+      } finally {
+        findingsLoading = false;
+      }
+    };
+
+    const loadCoverage = async () => {
+      if (coverageLoading) return;
+      coverageLoading = true;
+      try {
+        const coverage = await api.taskCoverage(taskId);
+        if (!cancelled) dispatch({ type: "coverageLoaded", coverage });
+      } catch {
+        // A transient coverage failure is retried by the slow poll.
+      } finally {
+        coverageLoading = false;
+      }
+    };
+
+    // Findings, goals, constraints, token totals and coverage change far less
+    // often than intents; polling them at the fast cadence multiplies DB work.
+    const loadSlow = async () => {
+      await Promise.allSettled([loadFindings(), loadTokens(), loadGoals(), loadConstraints(), loadCoverage()]);
+    };
+
+    void loadIntents();
     void loadScope();
-    void loadTokens();
-    void loadGoals();
-    void loadConstraints();
-    const stopPolling = terminal
-      ? () => undefined
-      : setVisibleInterval(() => {
-          void load();
-          void loadTokens();
-          void loadGoals();
-          void loadConstraints();
-        }, 3000);
+    void loadSlow();
+    let stop: () => void = () => undefined;
+    if (!terminal) {
+      const stopFast = setVisibleInterval(() => loadIntents(), 3000);
+      const stopSlow = setVisibleInterval(() => loadSlow(), 15000);
+      stop = () => {
+        stopFast();
+        stopSlow();
+      };
+    }
     return () => {
       cancelled = true;
-      stopPolling();
+      stop();
     };
   }, [taskId, terminal, loadScope, loadTokens, loadGoals, loadConstraints]);
 
@@ -1083,7 +1100,7 @@ export function OverviewTab({ taskId, sharedTask }: { taskId: string; sharedTask
           </CardContent>
         </Card>
       )}
-      <TaskBudgetCard taskId={taskId} />
+      <TaskBudgetCard taskId={taskId} terminal={terminal} />
       {/* LLM token usage: grouped by model, data from llm_records (requires LLM recording enabled). */}
       <Card>
         <CardHeader>

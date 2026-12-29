@@ -607,13 +607,45 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent'
 // (batch rerun after e.g. an LLM/network outage that blocked many at once). Returns the
 // number reopened. Workers resume from their transcripts; kept graph writes remain.
 func (s *ExplorationStore) ReopenBlockedIntents() (int64, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL
+	return s.ReopenBlockedIntentsCtx(context.Background())
+}
+
+// ReopenBlockedIntentsCtx is ReopenBlockedIntents with request cancellation.
+func (s *ExplorationStore) ReopenBlockedIntentsCtx(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL
 WHERE exploration_id=$1 AND kind='intent' AND state='blocked'`, s.expID)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+// BlockedIntentSnapshots returns just the fields needed to roll a blocked
+// intent back if a batch rerun cannot be admitted. Loading every intent
+// (with payload) only to filter state='blocked' was wasteful on large tasks.
+func (s *ExplorationStore) BlockedIntentSnapshots() ([]*Node, error) {
+	return s.BlockedIntentSnapshotsCtx(context.Background())
+}
+
+// BlockedIntentSnapshotsCtx is BlockedIntentSnapshots with request cancellation.
+func (s *ExplorationStore) BlockedIntentSnapshotsCtx(ctx context.Context) ([]*Node, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, state, COALESCE(blocked_reason,'')
+FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state='blocked' ORDER BY id`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Node{}
+	for rows.Next() {
+		n := &Node{Kind: KindIntent}
+		if err := rows.Scan(&n.ID, &n.State, &n.BlockedReason); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }
 
 func (s *ExplorationStore) SetIntentState(id int64, state string) error {
@@ -1759,7 +1791,13 @@ func (s *ExplorationStore) Stats() (map[string]int, error) {
 
 // StatsByKindState returns node counts without loading node payloads.
 func (s *ExplorationStore) StatsByKindState() (map[string]map[string]int, error) {
-	rows, err := s.db.Query(`
+	return s.StatsByKindStateCtx(context.Background())
+}
+
+// StatsByKindStateCtx is StatsByKindState with request cancellation so a
+// disconnected /api/stats poll does not keep a query running.
+func (s *ExplorationStore) StatsByKindStateCtx(ctx context.Context) (map[string]map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `
 SELECT kind, state, count(*)
 FROM exploration_nodes
 WHERE exploration_id=$1
@@ -2219,6 +2257,42 @@ FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, s.expID, 
 	return out, cursor, rows.Err()
 }
 
+// ActivityLatest returns a compact newest-activity snapshot for dashboards
+// that do not need message parts or tool metadata (ActivityList starts at
+// sinceID and walks forward, so since=0 would return the oldest rows).
+func (s *ExplorationStore) ActivityLatest(limit int) ([]Activity, int64, error) {
+	return s.ActivityLatestCtx(context.Background(), limit)
+}
+
+// ActivityLatestCtx is ActivityLatest with request cancellation.
+func (s *ExplorationStore) ActivityLatestCtx(ctx context.Context, limit int) ([]Activity, int64, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 2000 {
+		limit = 2000
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(summary,''), created_at
+FROM activity WHERE exploration_id=$1 ORDER BY id DESC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	var cursor int64
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(&a.ID, &a.Worker, &a.Kind, &a.Tool, &a.IsError, &a.Summary, &a.CreatedAt); err != nil {
+			return nil, 0, err
+		}
+		if a.ID > cursor {
+			cursor = a.ID
+		}
+		out = append(out, a)
+	}
+	return out, cursor, rows.Err()
+}
+
 // ActivityContainingEvidence returns the newest activity recorded for nodeID
 // whose summary or full detail contains one of the given evidence lines (#124
 // row 1). ok is false when no recorded activity carries any of them. The match
@@ -2611,6 +2685,11 @@ func (f ActivitySessionFilter) cond(argStart int) (string, []any) {
 // still-older steps exist before the returned window (so the client can stop loading
 // on scroll-up). Summary-only columns — detail is lazy-loaded via ActivityDetail.
 func (s *ExplorationStore) ActivityPage(f ActivitySessionFilter, before int64, limit int) ([]Activity, bool, error) {
+	return s.ActivityPageCtx(context.Background(), f, before, limit)
+}
+
+// ActivityPageCtx is ActivityPage with request cancellation.
+func (s *ExplorationStore) ActivityPageCtx(ctx context.Context, f ActivitySessionFilter, before int64, limit int) ([]Activity, bool, error) {
 	if limit <= 0 {
 		limit = 200
 	}
@@ -2625,7 +2704,7 @@ func (s *ExplorationStore) ActivityPage(f ActivitySessionFilter, before int64, l
 	q := fmt.Sprintf(`SELECT `+cols+`
 FROM activity WHERE exploration_id=$1%s AND ($%d <= 0 OR id < $%d)
 ORDER BY id DESC LIMIT $%d`, cond, beforeArg, beforeArg, limitArg)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -2659,10 +2738,16 @@ ORDER BY id DESC LIMIT $%d`, cond, beforeArg, beforeArg, limitArg)
 // combines ownership, terminal-state and row-kind checks in one query, closing
 // the race where a previously completed source intent is reopened before paging.
 func (s *ExplorationStore) ActivityPageForTerminalIntent(nodeID, before int64, limit int) ([]Activity, bool, error) {
+	return s.ActivityPageForTerminalIntentCtx(context.Background(), nodeID, before, limit)
+}
+
+// ActivityPageForTerminalIntentCtx is ActivityPageForTerminalIntent with
+// request cancellation.
+func (s *ExplorationStore) ActivityPageForTerminalIntentCtx(ctx context.Context, nodeID, before int64, limit int) ([]Activity, bool, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
 		COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''),
 		a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens,
 		COALESCE(a.message_uid::text,''), COALESCE(a.content_version,0), COALESCE(a.parts,'[]'::jsonb)
@@ -2706,8 +2791,13 @@ func (s *ExplorationStore) ActivityPageForTerminalIntent(nodeID, before int64, l
 // the live tail (id>cursor) meet with no gap — deliberately task-level, not per
 // session, since one SSE covers the whole task.
 func (s *ExplorationStore) ActivityMaxID() (int64, error) {
+	return s.ActivityMaxIDCtx(context.Background())
+}
+
+// ActivityMaxIDCtx is ActivityMaxID with request cancellation.
+func (s *ExplorationStore) ActivityMaxIDCtx(ctx context.Context) (int64, error) {
 	var max sql.NullInt64
-	err := s.db.QueryRow(`SELECT MAX(id) FROM activity WHERE exploration_id=$1`, s.expID).Scan(&max)
+	err := s.db.QueryRowContext(ctx, `SELECT MAX(id) FROM activity WHERE exploration_id=$1`, s.expID).Scan(&max)
 	if err != nil {
 		return 0, err
 	}
@@ -2725,8 +2815,13 @@ type MainSession struct {
 
 // CurrentMainSeg returns the highest main-session segment (0 when none created yet).
 func (s *ExplorationStore) CurrentMainSeg() (int, error) {
+	return s.CurrentMainSegCtx(context.Background())
+}
+
+// CurrentMainSegCtx is CurrentMainSeg with request cancellation.
+func (s *ExplorationStore) CurrentMainSegCtx(ctx context.Context) (int, error) {
 	var seg int
-	err := s.db.QueryRow(`SELECT COALESCE(MAX(seq),0) FROM main_sessions WHERE exploration_id=$1`, s.expID).Scan(&seg)
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM main_sessions WHERE exploration_id=$1`, s.expID).Scan(&seg)
 	return seg, err
 }
 

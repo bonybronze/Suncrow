@@ -215,7 +215,7 @@ function Row({
   );
 }
 
-export function FindingsTab({ taskId }: { taskId: string }) {
+export function FindingsTab({ taskId, terminal = false }: { taskId: string; terminal?: boolean }) {
   const [findings, setFindings] = React.useState<Finding[]>([]);
   const listRef = React.useRef<HTMLDivElement>(null);
   const [sortPreference, setSortPreference] = useStoredSortPreference(
@@ -238,12 +238,12 @@ export function FindingsTab({ taskId }: { taskId: string }) {
         });
     };
     load();
-    const stopPolling = setVisibleInterval(load, 3000);
+    const stopPolling = terminal ? () => undefined : setVisibleInterval(load, 5000);
     return () => {
       active = false;
       stopPolling();
     };
-  }, [taskId]);
+  }, [taskId, terminal]);
 
   const onStatus = React.useCallback(async (f: Finding, next: FindingStatus) => {
     if (f.inherited || !f.finding_id || next === f.status) return;

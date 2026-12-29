@@ -26,7 +26,7 @@ function findingLabel(finding: Finding) {
   return finding.name?.trim() || finding.vulnclass.trim() || t("Uncategorized");
 }
 
-export function RetestsTab({ taskId }: { taskId: string }) {
+export function RetestsTab({ taskId, terminal = false }: { taskId: string; terminal?: boolean }) {
   const [state, dispatch] = React.useReducer(retestsTabReducer, initialRetestsTabState);
   const { selectedId, refreshVersion } = state;
   const { page, size } = state.pagination;
@@ -55,12 +55,12 @@ export function RetestsTab({ taskId }: { taskId: string }) {
     }
     void refreshVersion; // Refresh triage immediately after a retest completes.
     void load();
-    const stopPolling = setVisibleInterval(load, 15_000);
+    const stopPolling = terminal ? () => undefined : setVisibleInterval(load, 15_000);
     return () => {
       disposed = true;
       stopPolling();
     };
-  }, [taskId, page, size, refreshVersion]);
+  }, [taskId, page, size, refreshVersion, terminal]);
 
   const loaded = data?.page === page;
   const findings = loaded ? data.items : [];

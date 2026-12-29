@@ -279,7 +279,7 @@ export default function DashboardPage() {
       if (loading) return;
       loading = true;
       try {
-        const tr = await api.taskSummary();
+        const tr = await api.taskSummary(companyId);
         if (!alive) return;
         dispatch({
           type: "tasksLoaded",
@@ -297,7 +297,7 @@ export default function DashboardPage() {
       alive = false;
       stopPolling();
     };
-  }, []);
+  }, [companyId]);
 
   // Fast sources are independent: a failed endpoint keeps its previous value
   // instead of blanking the whole batch.
@@ -313,7 +313,7 @@ export default function DashboardPage() {
           api.findingStats(company),
           api.stats(undefined, "status"),
           api.interceptPending(),
-          api.activity(undefined, { limit: 30 }),
+          api.activity(undefined, { limit: 30, latest: true }),
         ]);
         if (!alive) return;
         const patch: Partial<DashboardLive> = {};
@@ -363,7 +363,7 @@ export default function DashboardPage() {
     let alive = true;
     const load = async () => {
       try {
-        const [traf, counts] = await Promise.allSettled([api.traffic(0, 50), api.assetCounts()]);
+        const [traf, counts] = await Promise.allSettled([api.traffic(0, 50), api.assetCounts("", companyId)]);
         if (!alive) return;
         const patch: Partial<DashboardSystem> = {};
         if (traf.status === "fulfilled") patch.traffic = traf.value.exchanges ?? [];
@@ -379,7 +379,7 @@ export default function DashboardPage() {
       alive = false;
       stopPolling();
     };
-  }, []);
+  }, [companyId]);
 
   // LLM usage and profiles are larger, slower-moving payloads.
   React.useEffect(() => {

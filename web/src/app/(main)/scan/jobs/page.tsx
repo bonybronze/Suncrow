@@ -138,7 +138,10 @@ export default function ScanJobsPage() {
     setLoading(true);
     void load();
   }, [load]);
-  React.useEffect(() => setVisibleInterval(load, 5000), [load]);
+  const hasActiveJobs = jobs.some(
+    (job) => job.status === "queued" || job.status === "running" || job.status === "cancelling",
+  );
+  React.useEffect(() => setVisibleInterval(load, hasActiveJobs ? 5000 : 15000), [hasActiveJobs, load]);
 
   React.useEffect(() => {
     setSelected((current) => {

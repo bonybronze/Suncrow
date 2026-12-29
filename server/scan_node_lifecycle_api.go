@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -20,7 +21,7 @@ var (
 
 // enrichScanNodes attaches computed health and the newest command. Node rows
 // stay pure database state; these fields never round-trip into scan_nodes.
-func (s *Server) enrichScanNodes(items []scan.Node) {
+func (s *Server) enrichScanNodes(ctx context.Context, items []scan.Node) {
 	if len(items) == 0 {
 		return
 	}
@@ -37,11 +38,11 @@ func (s *Server) enrichScanNodes(items []scan.Node) {
 	for i := range items {
 		ids = append(ids, items[i].ID)
 	}
-	commands, err := store.LatestScanNodeCommands(ids)
+	commands, err := store.LatestScanNodeCommandsCtx(ctx, ids)
 	if err != nil {
 		commands = nil
 	}
-	workloads, err := store.ScanNodeWorkloads(ids)
+	workloads, err := store.ScanNodeWorkloadsCtx(ctx, ids)
 	if err != nil {
 		workloads = nil
 	}
@@ -58,7 +59,7 @@ func (s *Server) enrichScanNodes(items []scan.Node) {
 	}
 }
 
-func (s *Server) enrichOneScanNode(node *scan.Node) {
+func (s *Server) enrichOneScanNode(ctx context.Context, node *scan.Node) {
 	if node == nil {
 		return
 	}
@@ -66,11 +67,11 @@ func (s *Server) enrichOneScanNode(node *scan.Node) {
 	s.applyScanNodeEndpointHealth(node, &health)
 	node.Health = &health
 	if store := s.scanStore(); store != nil {
-		if workloads, err := store.ScanNodeWorkloads([]int64{node.ID}); err == nil {
+		if workloads, err := store.ScanNodeWorkloadsCtx(ctx, []int64{node.ID}); err == nil {
 			workload := workloads[node.ID]
 			node.Workload = &workload
 		}
-		if commands, err := store.ListScanNodeCommands(node.ID, 1); err == nil && len(commands) > 0 {
+		if commands, err := store.ListScanNodeCommandsCtx(ctx, node.ID, 1); err == nil && len(commands) > 0 {
 			cmd := commands[0]
 			node.LastCommand = &cmd
 		}
@@ -160,8 +161,8 @@ func (s *Server) upgradeScanNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	node, _ := store.GetScanNode(id)
-	s.enrichOneScanNode(node)
+	node, _ := store.GetScanNodeCtx(r.Context(), id)
+	s.enrichOneScanNode(r.Context(), node)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"node": node, "command": cmd, "created": created,
 	})
@@ -178,7 +179,7 @@ func (s *Server) listScanNodeCommands(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := store.GetScanNode(id); errors.Is(err, db.ErrScanNodeNotFound) {
+	if _, err := store.GetScanNodeCtx(r.Context(), id); errors.Is(err, db.ErrScanNodeNotFound) {
 		writeErr(w, http.StatusNotFound, "scan node not found")
 		return
 	}
@@ -191,7 +192,7 @@ func (s *Server) listScanNodeCommands(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	items, err := store.ListScanNodeCommands(id, limit)
+	items, err := store.ListScanNodeCommandsCtx(r.Context(), id, limit)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

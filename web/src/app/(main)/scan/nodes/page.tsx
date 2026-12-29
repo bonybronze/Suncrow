@@ -153,6 +153,20 @@ export default function ScanNodesPage() {
   const [savingLabels, setSavingLabels] = React.useState(false);
   const [renameNode, setRenameNode] = React.useState<ScanNode | null>(null);
   const [showTokenHistory, setShowTokenHistory] = React.useState(false);
+  const [clock, setClock] = React.useState(() => Date.now());
+  const nodesSignatureRef = React.useRef("");
+
+  const applyNodeSnapshot = React.useCallback((resp: Awaited<ReturnType<typeof api.scanNodes>>) => {
+    const nextNodes = resp.nodes ?? [];
+    const nextStats = resp.stats ?? EMPTY_STATS;
+    const nextAutoUpgrade = resp.auto_upgrade ?? null;
+    const signature = JSON.stringify({ nodes: nextNodes, stats: nextStats, autoUpgrade: nextAutoUpgrade });
+    if (signature === nodesSignatureRef.current) return;
+    nodesSignatureRef.current = signature;
+    setNodes(nextNodes);
+    setStats(nextStats);
+    setAutoUpgrade(nextAutoUpgrade);
+  }, []);
 
   const load = React.useCallback(async () => {
     try {
@@ -161,9 +175,7 @@ export default function ScanNodesPage() {
         api.scanRegistrationTokens(),
         api.scanEnginePacks(),
       ]);
-      setNodes(nodeResp.nodes ?? []);
-      setStats(nodeResp.stats ?? EMPTY_STATS);
-      setAutoUpgrade(nodeResp.auto_upgrade ?? null);
+      applyNodeSnapshot(nodeResp);
       setTokens(tokenResp.tokens ?? []);
       setEnginePacks(packResp.engine_packs ?? []);
     } catch (err) {
@@ -171,13 +183,28 @@ export default function ScanNodesPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyNodeSnapshot]);
 
   React.useEffect(() => {
     setLoading(true);
     void load();
   }, [load]);
-  React.useEffect(() => setVisibleInterval(load, 5000), [load]);
+
+  // Registration tokens and engine packs change only on explicit operator
+  // actions (which call load()); the 5s poll only needs the node snapshot.
+  const pollNodes = React.useCallback(async () => {
+    try {
+      const nodeResp = await api.scanNodes();
+      applyNodeSnapshot(nodeResp);
+    } catch {
+      // Keep the last snapshot; the next visible poll retries.
+    }
+  }, [applyNodeSnapshot]);
+  React.useEffect(() => setVisibleInterval(pollNodes, 5000), [pollNodes]);
+  React.useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const engines = React.useMemo(() => {
     const out = new Set<string>();
@@ -194,11 +221,11 @@ export default function ScanNodesPage() {
     const active: ScanRegistrationToken[] = [];
     const inactive: ScanRegistrationToken[] = [];
     for (const token of tokens) {
-      (tokenState(token) === "active" ? active : inactive).push(token);
+      (tokenState(token, clock) === "active" ? active : inactive).push(token);
     }
     const newestFirst = (a: ScanRegistrationToken, b: ScanRegistrationToken) => b.id - a.id;
     return { active: active.sort(newestFirst), inactive: inactive.sort(newestFirst) };
-  }, [tokens]);
+  }, [tokens, clock]);
 
   const filtered = React.useMemo(
     () =>
@@ -486,7 +513,7 @@ export default function ScanNodesPage() {
               </div>
               <div className="divide-y">
                 {tokenBuckets.active.map((token) => (
-                  <TokenRow key={token.id} token={token} onRevoke={() => setRevokeToken(token)} />
+                  <TokenRow key={token.id} token={token} now={clock} onRevoke={() => setRevokeToken(token)} />
                 ))}
               </div>
             </>
@@ -508,7 +535,7 @@ export default function ScanNodesPage() {
               {showTokenHistory && (
                 <div className="divide-y border-t bg-muted/10">
                   {tokenBuckets.inactive.map((token) => (
-                    <TokenRow key={token.id} token={token} onDelete={() => setDeleteToken(token)} />
+                    <TokenRow key={token.id} token={token} now={clock} onDelete={() => setDeleteToken(token)} />
                   ))}
                 </div>
               )}
@@ -813,9 +840,9 @@ export default function ScanNodesPage() {
         <div className="rounded-lg border bg-muted/20 px-3 py-2 text-xs">
           <span className="tabular-nums">{tokenBuckets.inactive.length}</span>{" "}
           {t("records: {expired} expired, {revoked} revoked, {used} used", {
-            expired: tokenBuckets.inactive.filter((token) => tokenState(token) === "expired").length,
-            revoked: tokenBuckets.inactive.filter((token) => tokenState(token) === "revoked").length,
-            used: tokenBuckets.inactive.filter((token) => tokenState(token) === "used").length,
+            expired: tokenBuckets.inactive.filter((token) => tokenState(token, clock) === "expired").length,
+            revoked: tokenBuckets.inactive.filter((token) => tokenState(token, clock) === "revoked").length,
+            used: tokenBuckets.inactive.filter((token) => tokenState(token, clock) === "used").length,
           })}
         </div>
       </ConfirmDialog>
@@ -1875,10 +1902,12 @@ function parseLabelInput(raw: string): Record<string, string> | null {
 
 function TokenRow({
   token,
+  now,
   onRevoke,
   onDelete,
 }: {
   token: ScanRegistrationToken;
+  now: number;
   onRevoke?: () => void;
   onDelete?: () => void;
 }) {
@@ -1892,7 +1921,7 @@ function TokenRow({
           </span>
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 md:hidden">
-          <TokenStatusBadge token={token} />
+          <TokenStatusBadge token={token} now={now} />
           <span className="text-[10px] text-muted-foreground tabular-nums">
             {token.used_count}/{token.max_uses} {t("uses")}
           </span>
@@ -1903,7 +1932,7 @@ function TokenRow({
         </div>
       </div>
       <div className="hidden md:block">
-        <TokenStatusBadge token={token} />
+        <TokenStatusBadge token={token} now={now} />
       </div>
       <div className="hidden text-xs text-muted-foreground tabular-nums md:block">
         {token.used_count} / {token.max_uses}
@@ -1941,8 +1970,8 @@ function TokenRow({
   );
 }
 
-function TokenStatusBadge({ token }: { token: ScanRegistrationToken }) {
-  const state = tokenState(token);
+function TokenStatusBadge({ token, now = Date.now() }: { token: ScanRegistrationToken; now?: number }) {
+  const state = tokenState(token, now);
   const cls =
     state === "active"
       ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
@@ -1967,10 +1996,10 @@ function TokenStatusBadge({ token }: { token: ScanRegistrationToken }) {
   );
 }
 
-function tokenState(token: ScanRegistrationToken): "active" | "used" | "expired" | "revoked" {
+function tokenState(token: ScanRegistrationToken, now = Date.now()): "active" | "used" | "expired" | "revoked" {
   if (token.revoked_at) return "revoked";
   if (token.used_count >= token.max_uses) return "used";
-  if (new Date(token.expires_at).getTime() <= Date.now()) return "expired";
+  if (new Date(token.expires_at).getTime() <= now) return "expired";
   return "active";
 }
 
@@ -2506,6 +2535,11 @@ function DeployDialog({
   const [caFile, setCaFile] = React.useState("");
   const [insecureTLS, setInsecureTLS] = React.useState(false);
   const [checkOnly, setCheckOnly] = React.useState(false);
+  const existingNodeIDsRef = React.useRef(existingNodeIDs);
+  existingNodeIDsRef.current = existingNodeIDs;
+  const onEnrolledRef = React.useRef(onEnrolled);
+  onEnrolledRef.current = onEnrolled;
+  const baselineNodeIDsRef = React.useRef<Set<number>>(new Set());
 
   const pack =
     enginePacks.find((item) => item.enabled && PINNED_DIGEST.test(item.image_digest)) ??
@@ -2563,14 +2597,14 @@ function DeployDialog({
         const found = (resp.nodes ?? []).find(
           (node) =>
             node.kind === "remote" &&
-            !existingNodeIDs.has(node.id) &&
+            !baselineNodeIDsRef.current.has(node.id) &&
             new Date(node.registered_at).getTime() >= issued.issuedAt,
         );
         if (found && !cancelled) {
           setEnrolledNode(found);
           setWaiting(false);
           toast.success(t("Node {name} is online", { name: found.name }));
-          await onEnrolled();
+          await onEnrolledRef.current();
         }
       } catch {
         // Keep waiting; the page-level poll surfaces connection errors.
@@ -2582,7 +2616,7 @@ function DeployDialog({
       cancelled = true;
       stop();
     };
-  }, [open, issued, waiting, existingNodeIDs, onEnrolled]);
+  }, [open, issued, waiting]);
 
   const createToken = async () => {
     setBusy(true);
@@ -2593,9 +2627,10 @@ function DeployDialog({
         max_uses: 1,
         labels: parseLabels(labels),
       });
+      baselineNodeIDsRef.current = new Set(existingNodeIDsRef.current);
       setIssued({ token: resp.token, expires: resp.registration_token.expires_at, issuedAt: Date.now() });
       setWaiting(true);
-      await onEnrolled();
+      await onEnrolledRef.current();
     } catch (err) {
       toast.error(t("Failed to create registration token: {error}", { error: (err as Error).message }));
     } finally {

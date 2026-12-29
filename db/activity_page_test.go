@@ -244,3 +244,61 @@ func TestListAllByKind(t *testing.T) {
 		t.Fatalf("ListAllByKind = %d, want %d", len(all), total)
 	}
 }
+
+// TestActivityLatestReturnsNewestRows guards the dashboard snapshot query:
+// ActivityList walks forward from sinceID, so since=0 returns the OLDEST rows;
+// ActivityLatest must return the newest rows in descending id order.
+func TestActivityLatestReturnsNewestRows(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	expID, err := d.CreateExploration("test", "latest activity snapshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
+	es := d.Exploration(expID)
+
+	for i := range 5 {
+		if _, err := es.AppendActivity(Activity{Worker: "mainagent", Kind: "text", Summary: "m" + string(rune('0'+i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latest, cursor, err := es.ActivityLatest(3)
+	if err != nil {
+		t.Fatalf("ActivityLatest: %v", err)
+	}
+	if len(latest) != 3 {
+		t.Fatalf("ActivityLatest len = %d, want 3", len(latest))
+	}
+	if latest[0].Summary != "m4" || latest[1].Summary != "m3" || latest[2].Summary != "m2" {
+		t.Fatalf("ActivityLatest order = %q,%q,%q, want m4,m3,m2", latest[0].Summary, latest[1].Summary, latest[2].Summary)
+	}
+	if latest[0].ID <= latest[1].ID || latest[1].ID <= latest[2].ID {
+		t.Fatalf("ActivityLatest ids not strictly descending: %d,%d,%d", latest[0].ID, latest[1].ID, latest[2].ID)
+	}
+	if cursor != latest[0].ID {
+		t.Fatalf("cursor = %d, want max id %d", cursor, latest[0].ID)
+	}
+	if _, err := d.Exec(`UPDATE activity SET metadata='{"large":"metadata"}'::jsonb, parts='[{"type":"text","text":"large payload"}]'::jsonb WHERE id=$1`, latest[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	compact, _, err := es.ActivityLatest(1)
+	if err != nil {
+		t.Fatalf("compact ActivityLatest: %v", err)
+	}
+	if len(compact) != 1 || len(compact[0].Metadata) != 0 || len(compact[0].Parts) != 0 {
+		t.Fatalf("ActivityLatest leaked heavy columns: %+v", compact)
+	}
+	// Contrast with the forward tail used by SSE: since=0 starts at the oldest row.
+	oldest, _, err := es.ActivityList(nil, 0, 3)
+	if err != nil {
+		t.Fatalf("ActivityList: %v", err)
+	}
+	if len(oldest) != 3 || oldest[0].Summary != "m0" {
+		t.Fatalf("ActivityList(since=0) = %v, want oldest-first starting at m0", oldest)
+	}
+}

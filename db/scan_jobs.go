@@ -567,6 +567,37 @@ func (s *ScanStore) ListScanJobObservations(jobID int64, limit, offset int) ([]m
 // jobs usable by both the UI and the Agent tool instead of making callers page
 // through unrelated observations.
 func (s *ScanStore) ListScanJobObservationsFiltered(jobID int64, f ScanObservationFilter) ([]map[string]any, int, error) {
+	return s.ListScanJobObservationsFilteredCtx(context.Background(), jobID, f)
+}
+
+// ListScanJobObservationsFilteredCtx is ListScanJobObservationsFiltered with
+// request cancellation (the detail page polls one page every 4 seconds).
+func (s *ScanStore) ListScanJobObservationsFilteredCtx(ctx context.Context, jobID int64, f ScanObservationFilter) ([]map[string]any, int, error) {
+	whereSQL, args := scanObservationFilterWhere(jobID, f)
+	var total int
+	if err := s.db.QueryRowContext(ctx, `
+SELECT count(*)
+FROM scan_observations o
+JOIN scan_runs r ON r.id=o.run_id
+`+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	items, err := s.listScanJobObservationsPageCtx(ctx, whereSQL, args, f)
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+// ListScanJobObservationsFilteredPageCtx returns one filtered page without
+// running COUNT(*). Export loops use it once the first page has supplied the
+// total, avoiding one redundant full count per CSV page.
+func (s *ScanStore) ListScanJobObservationsFilteredPageCtx(ctx context.Context, jobID int64, f ScanObservationFilter) ([]map[string]any, error) {
+	whereSQL, args := scanObservationFilterWhere(jobID, f)
+	return s.listScanJobObservationsPageCtx(ctx, whereSQL, args, f)
+}
+
+func scanObservationFilterWhere(jobID int64, f ScanObservationFilter) (string, []any) {
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 100
 	}
@@ -605,24 +636,26 @@ func (s *ScanStore) ListScanJobObservationsFiltered(jobID int64, f ScanObservati
 	if f.SinceID > 0 {
 		add("o.id > $%d", f.SinceID)
 	}
-	whereSQL := "WHERE " + strings.Join(where, " AND ")
-	var total int
-	if err := s.db.QueryRow(`
-SELECT count(*)
-FROM scan_observations o
-JOIN scan_runs r ON r.id=o.run_id
-`+whereSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	return "WHERE " + strings.Join(where, " AND "), args
+}
+
+func (s *ScanStore) listScanJobObservationsPageCtx(ctx context.Context, whereSQL string, baseArgs []any, f ScanObservationFilter) ([]map[string]any, error) {
+	if f.Limit <= 0 || f.Limit > 500 {
+		f.Limit = 100
 	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+	args := append([]any{}, baseArgs...)
 	args = append(args, f.Limit, f.Offset)
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT o.id, o.run_id, o.kind, o.asset_key, o.observed_at, o.data, o.record_hash, r.engine
 FROM scan_observations o
 JOIN scan_runs r ON r.id=o.run_id
 `+whereSQL+fmt.Sprintf(`
 ORDER BY o.id DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
 	out := []map[string]any{}
@@ -638,7 +671,7 @@ ORDER BY o.id DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 			engine     string
 		)
 		if err := rows.Scan(&id, &runID, &kind, &key, &observedAt, &data, &hash, &engine); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		out = append(out, map[string]any{
 			"id": id, "run_id": runID, "kind": kind, "asset_key": key,
@@ -646,7 +679,7 @@ ORDER BY o.id DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 			"engine": engine,
 		})
 	}
-	return out, total, rows.Err()
+	return out, rows.Err()
 }
 
 const (
@@ -666,6 +699,12 @@ func (s *ScanStore) DiffScanJobAssets(jobID, baseJobID int64, limit int) (*scan.
 // top-level observation field. Counts always describe the complete comparison;
 // Matched and Items describe the filtered view.
 func (s *ScanStore) DiffScanJobAssetsFiltered(jobID, baseJobID int64, limit int, change, field string) (*scan.JobAssetDiff, error) {
+	return s.DiffScanJobAssetsFilteredCtx(context.Background(), jobID, baseJobID, limit, change, field)
+}
+
+// DiffScanJobAssetsFilteredCtx is DiffScanJobAssetsFiltered with request
+// cancellation (the detail page polls the diff endpoint).
+func (s *ScanStore) DiffScanJobAssetsFilteredCtx(ctx context.Context, jobID, baseJobID int64, limit int, change, field string) (*scan.JobAssetDiff, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 500
 	}
@@ -689,7 +728,7 @@ func (s *ScanStore) DiffScanJobAssetsFiltered(jobID, baseJobID int64, limit int,
 		fields  []byte
 		raw     []byte
 	)
-	err := s.db.QueryRow(`
+	err := s.db.QueryRowContext(ctx, `
 WITH current_assets AS (
     SELECT DISTINCT ON (asset_key) asset_key, kind, observed_at, data
     FROM scan_observations
@@ -907,6 +946,11 @@ func (s *ScanStore) ListScanJobCandidates(jobID int64, limit int, category strin
 // duplicates so the list reads as one issue per company; includeDuplicates
 // exposes the per-job rows for audit.
 func (s *ScanStore) ListScanJobCandidatesFiltered(jobID int64, limit int, category string, includeDuplicates bool) ([]scan.Candidate, error) {
+	return s.ListScanJobCandidatesFilteredCtx(context.Background(), jobID, limit, category, includeDuplicates)
+}
+
+// ListScanJobCandidatesFilteredCtx is ListScanJobCandidatesFiltered with request cancellation.
+func (s *ScanStore) ListScanJobCandidatesFilteredCtx(ctx context.Context, jobID int64, limit int, category string, includeDuplicates bool) ([]scan.Candidate, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -930,7 +974,7 @@ WHERE c.job_id=$1`
 	}
 	query += fmt.Sprintf(" ORDER BY c.id DESC LIMIT $%d", len(args)+1)
 	args = append(args, limit)
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

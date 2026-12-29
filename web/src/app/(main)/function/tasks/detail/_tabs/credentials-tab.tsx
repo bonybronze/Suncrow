@@ -19,7 +19,7 @@ import { credentialsTabReducer, initialCredentialsTabState } from "../_state/cre
 // Credentials tab (#3): the task's test accounts — user-declared (program alias
 // accounts) and agent-recorded (accounts the workers registered themselves).
 // Passwords are masked server-side and never sent to the browser.
-export function CredentialsTab({ taskId }: { taskId: string }) {
+export function CredentialsTab({ taskId, terminal = false }: { taskId: string; terminal?: boolean }) {
   const [state, dispatch] = React.useReducer(credentialsTabReducer, initialCredentialsTabState);
   const { items, error, form } = state;
   const adding = state.requests.add.pending;
@@ -35,8 +35,9 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
   React.useEffect(() => {
     load();
     // Agent runs can record credentials mid-task; a light poll keeps the tab current.
+    if (terminal) return;
     return setVisibleInterval(load, 15000);
-  }, [load]);
+  }, [load, terminal]);
 
   async function add() {
     if (!domain.trim() || !username.trim()) return;

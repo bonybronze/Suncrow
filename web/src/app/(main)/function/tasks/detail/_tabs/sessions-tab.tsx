@@ -432,10 +432,12 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
 export function SessionsTab({
   taskId,
   taskPaused = false,
+  terminal = false,
   pendingIntercepts,
 }: {
   taskId: string;
   taskPaused?: boolean;
+  terminal?: boolean;
   pendingIntercepts: InterceptPendingSummary["agents"];
 }) {
   const approvalFocus = useApprovalFocus({ taskId });
@@ -463,6 +465,8 @@ export function SessionsTab({
   const workerMessageSending = state.requests.workerSend.pending;
   const { controllingIntent, cancelIntent, cancelReason, deleteMode } = state.workerControl;
   const { sseLive, taskTokens, sessionTokens, llmResolutions } = state.taskStatus;
+  const terminalRef = React.useRef(terminal);
+  terminalRef.current = terminal;
   const focusSession = React.useMemo<Session | undefined>(() => {
     const source = approvalFocus.state?.source;
     if (!source) return undefined;
@@ -591,6 +595,7 @@ export function SessionsTab({
   // Refs backing SSE/loading without re-render churn.
   const snapshotRef = React.useRef(0); // task-level snapshot cursor → SSE since=
   const esRef = React.useRef<ReturnType<typeof openSSE> | null>(null);
+  const streamReadyRef = React.useRef(false);
   const activeKeyRef = React.useRef(mainSessionKey(0)); // current session key (for SSE dispatch/unread)
   const atBottomRef = React.useRef(true); // transcript pinned to bottom?
   const [atBottom, setAtBottom] = React.useState(true);
@@ -605,6 +610,64 @@ export function SessionsTab({
   // first-load effect and the active-session effect both want "main" on mount (the
   // former also opens the SSE, so it must not be pre-empted).
   const loadingKeysRef = React.useRef<Set<string>>(new Set());
+
+  // Open the single task-level SSE tail from a cursor. Extracted so a resumed
+  // task can reattach without re-bootstrapping the transcript (which resets the
+  // selected session). snapshotRef tracks the highest seq seen for reconnects.
+  const openTaskStream = React.useCallback(
+    (since: number) => {
+      if (MOCK) return;
+      esRef.current?.close();
+      const es = openSSE(`/api/exploration/activity/stream?task=${encodeURIComponent(taskId)}&since=${since}`);
+      esRef.current = es;
+      const current = () => esRef.current === es;
+      es.onopen = () => {
+        if (current()) dispatch({ type: "taskStatusChanged", patch: { sseLive: true } });
+      };
+      es.onerror = () => {
+        if (current()) dispatch({ type: "taskStatusChanged", patch: { sseLive: false } });
+      }; // EventSource auto-reconnects; DB compensates the gap
+      es.onmessage = (e) => {
+        if (!current()) return;
+        let a: Activity;
+        try {
+          a = JSON.parse(e.data) as Activity;
+        } catch {
+          return; // ignore malformed frame
+        }
+        if (a.seq > snapshotRef.current) snapshotRef.current = a.seq;
+        if ((a.kind === "llm_switch" || a.kind === "llm_failover") && !llmToastSeqRef.current.has(a.seq)) {
+          llmToastSeqRef.current.add(a.seq);
+          const transition = a.metadata?.llm_transition;
+          if (transition?.mode === "exhausted" || a.is_error) {
+            toast.error(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
+          } else if (transition?.mode === "automatic") {
+            toast.success(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
+          } else {
+            toast.info(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
+          }
+          void api
+            .taskLLMResolution(taskId)
+            .then((value) => {
+              if (current()) dispatch({ type: "taskStatusChanged", patch: { llmResolutions: value } });
+            })
+            .catch(() => {
+              // The periodic resolver poll will retry if this event-triggered refresh fails.
+            });
+        }
+        const k = sessionKeyOf(a);
+        dispatch({
+          type: "activityReceived",
+          key: k,
+          activity: a,
+          activeKey: activeKeyRef.current,
+          atBottom: atBottomRef.current,
+          maxKeep: MAX_KEEP,
+        });
+      };
+    },
+    [taskId],
+  );
 
   // Load a session's LATEST page (before=0) on first open. Keyed + request-token
   // guarded so a switch away can't corrupt the view.
@@ -698,12 +761,12 @@ export function SessionsTab({
           // Polling is best-effort; the next interval retries automatically.
         });
     void load();
-    const stopPolling = setVisibleInterval(load, 5000);
+    const stopPolling = terminal ? () => undefined : setVisibleInterval(load, 5000);
     return () => {
       alive = false;
       stopPolling();
     };
-  }, [taskId]);
+  }, [taskId, terminal]);
 
   React.useEffect(() => {
     let alive = true;
@@ -722,12 +785,12 @@ export function SessionsTab({
         });
     };
     void load();
-    const stopPolling = setVisibleInterval(load, 2000);
+    const stopPolling = terminal ? () => undefined : setVisibleInterval(load, 2000);
     return () => {
       alive = false;
       stopPolling();
     };
-  }, [taskId]);
+  }, [taskId, terminal]);
 
   React.useEffect(() => {
     let alive = true;
@@ -741,12 +804,12 @@ export function SessionsTab({
           // Polling is best-effort; the next interval retries automatically.
         });
     void load();
-    const stopPolling = setVisibleInterval(load, 10_000);
+    const stopPolling = terminal ? () => undefined : setVisibleInterval(load, 10_000);
     return () => {
       alive = false;
       stopPolling();
     };
-  }, [taskId]);
+  }, [taskId, terminal]);
 
   // Re-render on a timer so "streaming" liveness recomputes as activity goes stale.
   React.useEffect(() => {
@@ -763,6 +826,7 @@ export function SessionsTab({
   React.useEffect(() => {
     dispatch({ type: "taskChanged", mainId: MAIN_ID }); // a stale worker id from the previous task must not leak in
     snapshotRef.current = 0;
+    streamReadyRef.current = false;
     llmToastSeqRef.current = new Set();
     reqTokenRef.current = {};
     // Reserve the initial main key so the active-session effect (which fires for main on
@@ -835,52 +899,14 @@ export function SessionsTab({
         if (!alive || reqTokenRef.current.mainboot !== token) return;
         snapshotRef.current = r.snapshotCursor;
         dispatch({ type: "mainBootHistoryLoaded", key: bootKey, items: r.items, hasMore: r.hasMore });
-        // Open the single task SSE from the snapshot cursor.
-        const es = openSSE(
-          `/api/exploration/activity/stream?task=${encodeURIComponent(taskId)}&since=${snapshotRef.current}`,
-        );
-        esRef.current = es;
-        es.onopen = () => dispatch({ type: "taskStatusChanged", patch: { sseLive: true } });
-        es.onerror = () => dispatch({ type: "taskStatusChanged", patch: { sseLive: false } }); // EventSource auto-reconnects; DB compensates the gap
-        es.onmessage = (e) => {
-          let a: Activity;
-          try {
-            a = JSON.parse(e.data) as Activity;
-          } catch {
-            return; // ignore malformed frame
-          }
-          if ((a.kind === "llm_switch" || a.kind === "llm_failover") && !llmToastSeqRef.current.has(a.seq)) {
-            llmToastSeqRef.current.add(a.seq);
-            const transition = a.metadata?.llm_transition;
-            if (transition?.mode === "exhausted" || a.is_error) {
-              toast.error(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
-            } else if (transition?.mode === "automatic") {
-              toast.success(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
-            } else {
-              toast.info(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
-            }
-            void api
-              .taskLLMResolution(taskId)
-              .then((value) => {
-                if (alive) dispatch({ type: "taskStatusChanged", patch: { llmResolutions: value } });
-              })
-              .catch(() => {
-                // The periodic resolver poll will retry if this event-triggered refresh fails.
-              });
-          }
-          const k = sessionKeyOf(a);
-          // Merged into the session cache by the reducer (loaded/loading/active sessions get
-          // the frame; cold ones keep only an accounting tail). The active key and the
-          // pinned-to-bottom flag are read here, when the frame arrives.
-          dispatch({
-            type: "activityReceived",
-            key: k,
-            activity: a,
-            activeKey: activeKeyRef.current,
-            atBottom: atBottomRef.current,
-            maxKeep: MAX_KEEP,
-          });
-        };
+        streamReadyRef.current = true;
+        // A terminal task has no further activity: keep the snapshot we just
+        // loaded and skip the stream instead of holding a goroutine open.
+        if (terminalRef.current) {
+          dispatch({ type: "taskStatusChanged", patch: { sseLive: false } });
+          return;
+        }
+        openTaskStream(snapshotRef.current);
       })
       .catch((err) => {
         if (!alive || reqTokenRef.current.mainboot !== token) return;
@@ -891,10 +917,26 @@ export function SessionsTab({
 
     return () => {
       alive = false;
+      streamReadyRef.current = false;
       esRef.current?.close();
       esRef.current = null;
     };
-  }, [taskId]);
+  }, [taskId, openTaskStream]);
+
+  // Release the SSE when the task finishes; reattach from the last seen cursor
+  // if the task is later resumed. Neither touches the selected session.
+  const wasTerminalRef = React.useRef({ taskId, terminal });
+  React.useEffect(() => {
+    const previous = wasTerminalRef.current;
+    if (terminal) {
+      esRef.current?.close();
+      esRef.current = null;
+      dispatch({ type: "taskStatusChanged", patch: { sseLive: false } });
+    } else if (previous.taskId === taskId && previous.terminal && streamReadyRef.current) {
+      openTaskStream(snapshotRef.current);
+    }
+    wasTerminalRef.current = { taskId, terminal };
+  }, [taskId, terminal, openTaskStream]);
 
   React.useEffect(() => {
     let active = true;
@@ -908,18 +950,22 @@ export function SessionsTab({
           // The next poll retries; Worker controls and transcripts remain available.
         });
     void load();
-    const stopPolling = setVisibleInterval(load, 5000);
+    const stopPolling = terminal ? () => undefined : setVisibleInterval(load, 5000);
     return () => {
       active = false;
       stopPolling();
     };
-  }, [taskId]);
+  }, [taskId, terminal]);
 
   // ── worker (intent) session list — paged, poll first page lightly ───────────────
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset the worker list only when the task changes; the effect touches refs and dispatch only.
   React.useEffect(() => {
-    let active = true;
     firstIntentsRef.current = [];
     dispatch({ type: "intentsReset" });
+  }, [taskId]);
+
+  React.useEffect(() => {
+    let active = true;
     const load = () =>
       api
         .intentsPage(taskId, 0, 300)
@@ -938,12 +984,12 @@ export function SessionsTab({
           // Polling is best-effort; the next interval retries automatically.
         });
     void load();
-    const stopPolling = setVisibleInterval(load, 5000);
+    const stopPolling = terminal ? () => undefined : setVisibleInterval(load, 5000);
     return () => {
       active = false;
       stopPolling();
     };
-  }, [taskId]);
+  }, [taskId, terminal]);
 
   const loadOlderIntents = React.useCallback(() => {
     if (loadingOlderIntents) return;

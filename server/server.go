@@ -1907,7 +1907,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	}
 	out["llm_configured"] = s.engine.ReadyFor(t)
 
-	byKindState, err := t.Store.StatsByKindState()
+	byKindState, err := t.Store.StatsByKindStateCtx(r.Context())
 	if err != nil {
 		log.Printf("[stats] task=%s node counts: %v", t.ID, err)
 		writeErr(w, http.StatusServiceUnavailable, "task stats unavailable")
@@ -1932,20 +1932,8 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	paused := s.engine.IsPaused(t.ID)
 	activeCalls := s.engine.ActiveLLMCalls(t.ID)
 	running := s.engine.ReadyFor(t) && s.engine.Started(t.ID) && !paused
-	// A live event-driven engine with no work is healthy idle. Only a persisted
-	// running intent without any corresponding LLM call can be considered stalled.
-	stalled := running && activeCalls == 0 && inFlight > 0 && last > 0 && time.Now().Unix()-last > 120
-
-	// engine_mode follows the spec enum (exploring|paused|stalled|idle).
-	engineMode := "idle"
-	switch {
-	case paused:
-		engineMode = "paused"
-	case stalled:
-		engineMode = "stalled"
-	case running && activeCalls > 0:
-		engineMode = "exploring"
-	}
+	engineMode := taskEngineMode(paused, running, activeCalls, inFlight, last)
+	stalled := engineMode == "stalled"
 	out["engine_mode"] = engineMode
 
 	out["active_task"] = map[string]any{
@@ -1961,6 +1949,23 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		"goals_met":     goalsMet,
 	}
 	writeJSON(w, 200, out)
+}
+
+// taskEngineMode derives the spec enum (exploring|paused|stalled|idle) from
+// one consistent snapshot of the liveness inputs. A live event-driven engine
+// with no work is healthy idle; only a persisted running intent without any
+// corresponding LLM call is considered stalled.
+func taskEngineMode(paused, running bool, activeCalls int64, inFlight int, last int64) string {
+	if paused {
+		return "paused"
+	}
+	if running && activeCalls == 0 && inFlight > 0 && last > 0 && time.Now().Unix()-last > 120 {
+		return "stalled"
+	}
+	if running && activeCalls > 0 {
+		return "exploring"
+	}
+	return "idle"
 }
 
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
@@ -2484,19 +2489,12 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.engine.decInflight(t.ID)
-	intents, err := t.Store.ListByKind(db.KindIntent, 1000000)
+	before, err := t.Store.BlockedIntentSnapshotsCtx(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	before := make([]*db.Node, 0)
-	for _, intent := range intents {
-		if intent.State == "blocked" {
-			copy := *intent
-			before = append(before, &copy)
-		}
-	}
-	n, err := t.Store.ReopenBlockedIntents()
+	n, err := t.Store.ReopenBlockedIntentsCtx(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -3297,6 +3295,10 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[tasks] detail metrics query failed for %s — metrics zeroed: %v", t.ID, err)
 	}
 	s.applyTaskMetrics(&dto, t, metrics)
+	detailPaused := dto.Paused || s.engine.IsPaused(t.ID)
+	dto.Paused = detailPaused
+	running := s.engine.ReadyFor(t) && s.engine.Started(t.ID) && !detailPaused
+	dto.EngineMode = taskEngineMode(detailPaused, running, s.engine.ActiveLLMCalls(t.ID), dto.InFlight, s.engine.LastActivity(t.ID))
 	// Best effort: only this task's blocker, not the whole relation table.
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	blocker, _ := s.m.PG().TaskArchiveBlockerCtx(r.Context(), taskID)
@@ -4629,6 +4631,12 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	limit := atoiDefault(r.URL.Query().Get("limit"), 300)
+	if limit <= 0 {
+		limit = 300
+	}
+	if limit > 2000 {
+		limit = 2000
+	}
 	var intentPtr *int64
 	if iv := r.URL.Query().Get("intent"); iv != "" {
 		if n, err := strconv.ParseInt(iv, 10, 64); err == nil {
@@ -4640,7 +4648,10 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		cursor int64
 		err    error
 	)
-	if intentPtr != nil {
+	if r.URL.Query().Get("latest") == "1" && intentPtr == nil && since == 0 {
+		// Snapshot for dashboards: newest N rows instead of the oldest N.
+		items, cursor, err = t.Store.ActivityLatestCtx(r.Context(), limit)
+	} else if intentPtr != nil {
 		items, cursor, err = t.Store.ActivityListWithSources(*intentPtr, since, limit)
 	} else {
 		items, cursor, err = t.Store.ActivityList(nil, since, limit)
@@ -4682,11 +4693,11 @@ func parseActivitySession(sess string) (db.ActivitySessionFilter, bool) {
 // activitySessionStore resolves a worker session against the current task and
 // its direct sources. Planner/main always stay local; inherited intent sessions
 // are immutable history and use the source exploration only for reads.
-func activitySessionStore(t *Task, filter db.ActivitySessionFilter) (*db.ExplorationStore, int64, error) {
+func activitySessionStore(ctx context.Context, t *Task, filter db.ActivitySessionFilter) (*db.ExplorationStore, int64, error) {
 	if filter.NodeID == nil {
 		return t.Store, 0, nil
 	}
-	node, err := t.Store.GetNodeWithSources(*filter.NodeID)
+	node, err := t.Store.GetNodeWithSourcesContext(ctx, *filter.NodeID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -4730,7 +4741,7 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if filter.Main && filter.MainSeg == nil { // bare "main" → the current segment
-		seg, err := t.Store.CurrentMainSeg()
+		seg, err := t.Store.CurrentMainSegCtx(r.Context())
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -4739,7 +4750,7 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	before := int64(atoiDefault(q.Get("before"), 0))
 	limit := min(atoiDefault(q.Get("limit"), 200), 500) // cap so one request can't pull an unbounded slice
-	store, sourceTaskID, err := activitySessionStore(t, filter)
+	store, sourceTaskID, err := activitySessionStore(r.Context(), t, filter)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -4750,7 +4761,7 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	// The browser tails only this task's broadcaster. Keep the SSE join cursor
 	// local even when the opened worker transcript comes from a related task.
-	snapshot, err := t.Store.ActivityMaxID()
+	snapshot, err := t.Store.ActivityMaxIDCtx(r.Context())
 	if err != nil {
 		log.Printf("[activity/history] task=%s session=%s snapshot: %v", t.ID, sess, err)
 		writeErr(w, 500, err.Error())
@@ -4761,9 +4772,9 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 	if sourceTaskID > 0 {
 		// Source sessions are readable only while the intent remains terminal. The
 		// DB query also removes model reasoning/accounting rows from inherited data.
-		items, hasMore, err = store.ActivityPageForTerminalIntent(*filter.NodeID, before, limit)
+		items, hasMore, err = store.ActivityPageForTerminalIntentCtx(r.Context(), *filter.NodeID, before, limit)
 	} else {
-		items, hasMore, err = store.ActivityPage(filter, before, limit)
+		items, hasMore, err = store.ActivityPageCtx(r.Context(), filter, before, limit)
 	}
 	if err != nil {
 		log.Printf("[activity/history] task=%s session=%s before=%d limit=%d: %v", t.ID, sess, before, limit, err)

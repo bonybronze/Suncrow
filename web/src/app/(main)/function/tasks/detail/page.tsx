@@ -258,6 +258,11 @@ function TaskDetailInner() {
   const archiving = state.requests.archive.pending;
   const resumingPlanning = state.requests.resumePlanning.pending;
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: id is the reset trigger for the newly opened task.
+  React.useEffect(() => {
+    dispatch({ type: "detailReset" });
+  }, [id]);
+
   React.useEffect(() => {
     api
       .llmProfiles()
@@ -293,28 +298,21 @@ function TaskDetailInner() {
   }, [id, taskTerminal]);
 
   const taskLoadInFlight = React.useRef<string | null>(null);
-  const taskTerminalRef = React.useRef(false);
+  const terminalTaskRef = React.useRef<string | null>(null);
   React.useEffect(() => {
-    taskTerminalRef.current = taskTerminal;
-  }, [taskTerminal]);
+    terminalTaskRef.current = taskTerminal && task?.id === id ? id : null;
+  }, [id, task?.id, taskTerminal]);
   const load = React.useCallback(
     (force = false) => {
-      if (!force && taskTerminalRef.current) return;
+      if (!force && terminalTaskRef.current === id) return;
       if (taskLoadInFlight.current === id) return;
       taskLoadInFlight.current = id;
-      Promise.all([api.task(id), api.stats(id, "task").catch(() => null)])
-        .then(([task, s]) => {
+      api
+        .task(id)
+        .then((task) => {
           if (taskLoadInFlight.current !== id) return;
-          const base = { ...task };
-          const at = s?.active_task;
-          if (at) {
-            base.in_flight = at.in_flight;
-            base.goals_total = at.goals_total;
-            base.goals_met = at.goals_met;
-            base.engine_mode = s?.engine_mode ?? at.engine_mode;
-            base.paused = at.paused;
-          }
-          dispatch({ type: "detailChanged", patch: { task: base, paused: at?.paused ?? base.paused ?? false } });
+          dispatch({ type: "detailChanged", patch: { task, paused: task.paused ?? false } });
+          if (["done", "failed", "timeout"].includes(task.status)) terminalTaskRef.current = id;
         })
         .catch(() => {
           // Keep the last rendered task state during a transient poll failure.
@@ -576,37 +574,42 @@ function TaskDetailInner() {
       {/* Tab content */}
       <div className="flex min-h-0 flex-1 flex-col">
         <TabsContent value="sessions" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
+          <SessionsTab
+            taskId={id}
+            taskPaused={task?.status === "paused"}
+            terminal={taskTerminal}
+            pendingIntercepts={pendingSummary.agents}
+          />
         </TabsContent>
         <TabsContent value="overview" className="mt-0 flex min-h-0 flex-1 flex-col">
           <OverviewTab taskId={id} sharedTask={task} />
         </TabsContent>
         <TabsContent value="graph" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <GraphTab taskId={id} />
+          <GraphTab taskId={id} terminal={taskTerminal} />
         </TabsContent>
         <TabsContent value="broadcast" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <BroadcastTab taskId={id} />
+          <BroadcastTab taskId={id} terminal={taskTerminal} />
         </TabsContent>
         <TabsContent value="findings" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <FindingsTab taskId={id} />
+          <FindingsTab taskId={id} terminal={taskTerminal} />
         </TabsContent>
         <TabsContent value="retests" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <RetestsTab key={id} taskId={id} />
+          <RetestsTab key={id} taskId={id} terminal={taskTerminal} />
         </TabsContent>
         <TabsContent value="assets" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <AssetsTab taskId={id} assetRefs={task?.non_external_ref_preview} />
+          <AssetsTab taskId={id} assetRefs={task?.non_external_ref_preview} terminal={taskTerminal} />
         </TabsContent>
         <TabsContent value="credentials" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <CredentialsTab taskId={id} />
+          <CredentialsTab taskId={id} terminal={taskTerminal} />
         </TabsContent>
         <TabsContent value="access" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <AccessTab taskId={id} />
+          <AccessTab taskId={id} terminal={taskTerminal} />
         </TabsContent>
         <TabsContent value="coverage" className="mt-0 flex min-h-0 flex-1 flex-col">
           <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />
         </TabsContent>
         <TabsContent value="execution" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <ExecutionTab taskId={id} />
+          <ExecutionTab taskId={id} terminal={taskTerminal} />
         </TabsContent>
         <TabsContent value="intercept" className="mt-0 flex min-h-0 flex-1 flex-col">
           <InterceptTab taskId={id} />

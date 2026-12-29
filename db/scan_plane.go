@@ -282,7 +282,12 @@ ORDER BY w.job_id, n.id`, jobIDs)
 
 // GetScanJob returns one job or ErrScanJobNotFound.
 func (s *ScanStore) GetScanJob(id int64) (*scan.Job, error) {
-	job, err := scanJob(s.db.QueryRow(`SELECT `+scanJobCols+scanJobFrom+` WHERE j.id=$1`, id))
+	return s.GetScanJobCtx(context.Background(), id)
+}
+
+// GetScanJobCtx is GetScanJob with request cancellation.
+func (s *ScanStore) GetScanJobCtx(ctx context.Context, id int64) (*scan.Job, error) {
+	job, err := scanJob(s.db.QueryRowContext(ctx, `SELECT `+scanJobCols+scanJobFrom+` WHERE j.id=$1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrScanJobNotFound
 	}
@@ -291,14 +296,24 @@ func (s *ScanStore) GetScanJob(id int64) (*scan.Job, error) {
 
 // ScanJobExists reports whether a job id exists without loading the row.
 func (s *ScanStore) ScanJobExists(id int64) (bool, error) {
+	return s.ScanJobExistsCtx(context.Background(), id)
+}
+
+// ScanJobExistsCtx is ScanJobExists with request cancellation.
+func (s *ScanStore) ScanJobExistsCtx(ctx context.Context, id int64) (bool, error) {
 	var exists bool
-	err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM scan_jobs WHERE id=$1)`, id).Scan(&exists)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM scan_jobs WHERE id=$1)`, id).Scan(&exists)
 	return exists, err
 }
 
 // ListScanJobSteps returns the job's stage rows in dependency display order.
 func (s *ScanStore) ListScanJobSteps(jobID int64) ([]scan.Step, error) {
-	rows, err := s.db.Query(`
+	return s.ListScanJobStepsCtx(context.Background(), jobID)
+}
+
+// ListScanJobStepsCtx is ListScanJobSteps with request cancellation.
+func (s *ScanStore) ListScanJobStepsCtx(ctx context.Context, jobID int64) ([]scan.Step, error) {
+	rows, err := s.db.QueryContext(ctx, `
 SELECT id, job_id, stage, ordinal, state, array_to_json(depends_on)::text, config, created_at
 FROM scan_steps
 WHERE job_id=$1
@@ -333,7 +348,13 @@ ORDER BY ordinal, id`, jobID)
 
 // ListScanJobWorkItems returns the job's lease queue rows.
 func (s *ScanStore) ListScanJobWorkItems(jobID int64) ([]scan.WorkItem, error) {
-	rows, err := s.db.Query(`
+	return s.ListScanJobWorkItemsCtx(context.Background(), jobID)
+}
+
+// ListScanJobWorkItemsCtx is ListScanJobWorkItems with request cancellation;
+// this payload can be several MB for a large job and is polled by the detail page.
+func (s *ScanStore) ListScanJobWorkItemsCtx(ctx context.Context, jobID int64) ([]scan.WorkItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
 SELECT id, job_id, step_id, engine, input_key, inputs, params, state,
        priority, attempt, max_attempts, not_before, lease_node_id,
        lease_instance_id, lease_epoch, lease_expires_at, heartbeat_at,

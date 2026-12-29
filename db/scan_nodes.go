@@ -208,7 +208,12 @@ FROM scan_nodes `+where+` ORDER BY kind, priority, id`)
 
 // GetScanNode returns one node.
 func (s *ScanStore) GetScanNode(id int64) (*scan.Node, error) {
-	n, err := scanNodeRow(s.db.QueryRow(`
+	return s.GetScanNodeCtx(context.Background(), id)
+}
+
+// GetScanNodeCtx is GetScanNode with request cancellation.
+func (s *ScanStore) GetScanNodeCtx(ctx context.Context, id int64) (*scan.Node, error) {
+	n, err := scanNodeRow(s.db.QueryRowContext(ctx, `
 SELECT id, name, kind, managed_by, deletable, desired_state, status, instance_id,
        priority, token_hash, token_revoked_at, capabilities, max_concurrency, labels,
        version, registered_at, last_heartbeat, last_error, last_error_at,
@@ -294,10 +299,15 @@ func scanNodeRow(sc interface{ Scan(...any) error }) (*scan.Node, error) {
 
 // ListScanNodeEvents returns the append-only node timeline.
 func (s *ScanStore) ListScanNodeEvents(nodeID int64, limit int) ([]scan.NodeEvent, error) {
+	return s.ListScanNodeEventsCtx(context.Background(), nodeID, limit)
+}
+
+// ListScanNodeEventsCtx is ListScanNodeEvents with request cancellation.
+func (s *ScanStore) ListScanNodeEventsCtx(ctx context.Context, nodeID int64, limit int) ([]scan.NodeEvent, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT id, node_id, event, reason, payload, created_at
 FROM scan_node_events WHERE node_id=$1 ORDER BY id DESC LIMIT $2`, nodeID, limit)
 	if err != nil {
@@ -1571,11 +1581,16 @@ SELECT id, name FROM gone`, timeout.String())
 // Nodes without active work are omitted so callers can treat a missing entry
 // as an idle node.
 func (s *ScanStore) ScanNodeWorkloads(nodeIDs []int64) (map[int64]scan.NodeWorkload, error) {
+	return s.ScanNodeWorkloadsCtx(context.Background(), nodeIDs)
+}
+
+// ScanNodeWorkloadsCtx is ScanNodeWorkloads with request cancellation.
+func (s *ScanStore) ScanNodeWorkloadsCtx(ctx context.Context, nodeIDs []int64) (map[int64]scan.NodeWorkload, error) {
 	out := make(map[int64]scan.NodeWorkload, len(nodeIDs))
 	if len(nodeIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT lease_node_id,
        count(*) AS active,
        count(*) FILTER (WHERE state='running') AS running,

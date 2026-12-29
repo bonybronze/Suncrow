@@ -193,7 +193,7 @@ function PoolDialog({
   // The cooldown countdown is the remaining seconds computed by the backend — fetched on a timer only while the dialog is open and some profile is unhealthy, to keep it ticking.
   React.useEffect(() => {
     if (!open || !pool?.enabled || !pool.chain.some((m) => m.state !== "ok" || m.quota_blocked)) return;
-    const stopPolling = setVisibleInterval(() => void onReload(), 10_000);
+    const stopPolling = setVisibleInterval(() => onReload(), 10_000);
     return stopPolling;
   }, [open, pool, onReload]);
 
@@ -1855,13 +1855,13 @@ export default function LLMPage() {
   // manual (or run once after saving), never on this timer.
   React.useEffect(() => {
     if (profiles.length === 0) return;
-    return setVisibleInterval(() => void runBatch(undefined, "quota", false), 5 * 60_000);
+    return setVisibleInterval(() => runBatch(undefined, "quota", false), 5 * 60_000);
   }, [profiles.length, runBatch]);
 
   // Breaker cooldowns and quota reset countdowns are cheap local state; refresh
   // them without sending any provider request.
   React.useEffect(() => {
-    return setVisibleInterval(() => void loadPool(), 30_000);
+    return setVisibleInterval(() => loadPool(), 30_000);
   }, [loadPool]);
 
   async function activate(id: string, name: string) {

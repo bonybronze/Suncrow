@@ -160,7 +160,7 @@ export function useSideQuestions(parent: string | null) {
       loadedParentRef.current = parent;
       void load();
     }
-    const stopPolling = setVisibleInterval(() => void load(), 10_000);
+    const stopPolling = setVisibleInterval(() => load(), 10_000);
     return stopPolling;
   }, [open, parent, load]);
 

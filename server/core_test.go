@@ -109,6 +109,15 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 	if !ok || activeTask["engine_mode"] != out["engine_mode"] {
 		t.Fatalf("engine mode mismatch: top=%v active_task=%v", out["engine_mode"], activeTask)
 	}
+	// Task detail carries the same engine_mode so its 5s poll no longer needs a
+	// second /api/stats request; the list rows keep omitting the field.
+	code, detailOut := doRetry("GET", "/api/tasks/"+id, nil)
+	if code != 200 {
+		t.Fatalf("task detail: %d (%v)", code, detailOut)
+	}
+	if detailOut["engine_mode"] != out["engine_mode"] {
+		t.Fatalf("task detail engine_mode=%v, stats=%v", detailOut["engine_mode"], out["engine_mode"])
+	}
 
 	// delete → cascade removes the exploration subgraph and selected related data
 	taskDir := filepath.Join(m.dir, "tasks", id)

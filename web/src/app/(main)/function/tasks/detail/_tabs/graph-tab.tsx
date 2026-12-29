@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import type { Edge, TaskNode } from "@/lib/types";
 
-export function GraphTab({ taskId }: { taskId: string }) {
+export function GraphTab({ taskId, terminal = false }: { taskId: string; terminal?: boolean }) {
   const [nodes, setNodes] = React.useState<TaskNode[]>([]);
   const [edges, setEdges] = React.useState<Edge[]>([]);
   // Signature of the previous graph data: polling skips setState on identical data to avoid
@@ -39,12 +39,12 @@ export function GraphTab({ taskId }: { taskId: string }) {
         });
     };
     load();
-    const stopPolling = setVisibleInterval(load, 20000);
+    const stopPolling = terminal ? () => undefined : setVisibleInterval(load, 20000);
     return () => {
       cancelled = true;
       stopPolling();
     };
-  }, [taskId]);
+  }, [taskId, terminal]);
 
   return (
     <Card>

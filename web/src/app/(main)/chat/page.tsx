@@ -1192,17 +1192,18 @@ export default function ChatPage() {
 
   // One list poll supplies runtime state for all sidebar rows, including the
   // unselected ones. Await completion so slow requests do not overlap.
+  const anyConversationRunning = convs.some((conversation) => conversation.running);
   React.useEffect(() => {
     let disposed = false;
     const poll = () => (disposed ? undefined : reloadConvs());
     void poll();
-    const stopPolling = setVisibleInterval(poll, 2000);
+    const stopPolling = setVisibleInterval(poll, anyConversationRunning ? 2000 : 5000);
     return () => {
       disposed = true;
       conversationListSeq.current++;
       stopPolling();
     };
-  }, [reloadConvs]);
+  }, [anyConversationRunning, reloadConvs]);
 
   React.useEffect(() => {
     dispatch({ type: "selection/pruned", keep: convs.map((conversation) => conversation.id) });
