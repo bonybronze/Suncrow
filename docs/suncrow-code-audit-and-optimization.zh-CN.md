@@ -1,7 +1,7 @@
 # Suncrow 性能审计与数据库查询优化方案
 
-> 状态：方案稿（待评审后实施）  
-> 基线：`main` / `cfe8b92f`（2026-12-29 补充线上实测）  
+> 状态：方案稿（已完成二轮 review 并修订，待评审后实施）  
+> 基线：`main` / `a23aa4e3`（2026-12-29 线上实测；2026-12-29 二次复核修订）  
 > 范围：控制面 API、任务 / 发现 / 资产查询、Engine Worker、前端轮询、PostgreSQL 与部署资源  
 > 原则：先用数据定位，再做服务端裁剪和 SQL 改写；不引入新中间件、队列或独立服务。
 
@@ -13,10 +13,10 @@
 
 1. **任务列表全量返回**：`/api/tasks` 一次返回全部 4,784 条未删除任务（基础行约 7.2 MB），首页 5 秒、任务页 10 秒轮询一次，浏览器还要 `JSON.stringify` 整份数组；随历史任务增长线性恶化，是当前最大的卡顿源。
 2. **首页与任务详情轮询过重**：首页约 146 请求/分钟且存在死请求；任务详情页父组件 5 秒、Overview Tab 3 秒重复拉取 `task + stats`，且对已完成任务也不停。`/api/stats` 为计数读取最多 10 万条 intent、1 万条 goal 的完整节点。
-3. **数据库查询按调用频率被放大**：`TaskListMetricsAll` 对所有任务做 5 个 LATERAL 聚合；`settingsPayload()` 每次约 30 次 `GetSetting` 查询；资产聚合因多余 `COALESCE(quality,'ok')` 导致统计失真、走低效 Nested Loop Anti Join。
+3. **数据库查询按调用频率被放大**：`TaskListMetricsAll` 对所有任务做 5 个 LATERAL 聚合；`settingsPayload()` 每次约 27–28 次单键 `GetSetting` 查询；资产聚合因多余 `COALESCE(quality,'ok')` 导致统计失真、走低效 Nested Loop Anti Join。
 4. **Worker 错误处理与终态生命周期**：`claimNext` 吞掉数据库错误后 800 ms 热循环；已完成任务的 planner/worker/sweep 协程不退出，直到删任务或重启。
 5. **前端请求缺超时且整组耦合**：`http()` 无默认超时，首页多个接口用 `Promise.all`，一个请求挂起或失败会让整组卡片停更。
-6. **数据治理**：空表膨胀约 114 MB；追加型评分历史 110,451 行 / 187 MB 无保留策略；Docker 约 69 GB 可回收，根分区已用 82%。
+6. **数据治理**：追加型评分历史 110,451 行 / 187 MB 无保留策略；`side_question_sessions` 106 行因 JSONB 快照占用 17 MB（TOAST，合法数据，不是空表膨胀）；Docker 约 69 GB 可回收，根分区已用 82%。
 
 数据库专项已实测确认的收益：
 
@@ -25,9 +25,9 @@
 | 任务聚合（4,782 条全量 → 分页 20 条） | 79.9 ms / 117,184 buffers | 0.65 ms / 586 buffers | 耗时约 1/123，buffer 约 1/200 |
 | 资产类型计数（`COALESCE(quality,'ok')` → `quality='ok'`） | 2.376 ms / 5,626 buffers | 0.637 ms / 349 buffers | 耗时约 1/3.7，buffer 约 1/16 |
 | `/api/stats` 节点计数（全量读 → `GROUP BY kind,state`） | 读取最多 100,000 + 10,000 个完整节点 | 0.32 ms / 119 buffers（404 个节点） | 从按节点数增长变为按分组数 |
-| 设置读取（约 30 次单键查询 → 1 次批量查询） | 96 行表 5.5 小时被顺序扫描 282,682 次 | 批量查询 0.025 ms / 2 buffers | 往返次数 30 → 1 |
+| 设置读取（约 27–28 次单键查询 → 1 次批量查询） | 96 行表 5.5 小时被顺序扫描 282,682 次（约 14 次/秒） | 批量查询 0.025 ms / 2 buffers（6 key 样本） | 往返次数 27–28 → 1 |
 
-以上数字来自测试库的只读实测，绝对值会随数据变化；相对差异来自查询计划和读取放大，可在生产复现。
+以上数字来自 2026-12-29 审计时点测试库的只读、单次 `EXPLAIN (ANALYZE, BUFFERS)` 实测（不是 p95 压测基准），绝对值会随数据变化：例如 `tasks` 在审计时为 4,784 条，复核时已增长到约 4,800 条；数据库 553 MB → 556 MB。相对差异来自查询计划和读取放大，可在生产复现。
 
 ### 1.1 缺陷 / 不足索引
 
@@ -40,10 +40,10 @@
 | D5 | 性能 | 首页轮询过多、包含死请求；任务详情双轮询；终态不停轮询 | `overview/page.tsx`、`tasks/detail/page.tsx`、`overview-tab.tsx` | 3.2、4.1 |
 | D6 | 可靠性 | 前端请求无默认超时；`Promise.all` 一损俱损；失败保留与 503 语义缺失 | `web/src/lib/api.ts:337`、`api-fetch.ts:133` | 4.2 |
 | D7 | 正确性 | Token 图把 cache read 重复叠加进 input | `overview/page.tsx:715` | 4.4 |
-| D8 | 性能 | `settingsPayload` 每次约 30 条单键查询，96 行表 5.5 小时被扫描 28 万次 | `server/server.go:5065` | 5.5 |
-| D9 | 性能 | `COALESCE(quality,'ok')` 让统计失真，资产聚合走 Nested Loop Anti Join | `db/assets.go` 等 40 处 | 5.6 |
+| D8 | 性能 | `settingsPayload` 每次约 27–28 条单键查询；`settings` 小时级被扫描 28 万次（多条读取路径叠加） | `server/server.go:5065` | 5.5 |
+| D9 | 性能 | `COALESCE(quality,'ok')` 让统计失真，资产聚合走 Nested Loop Anti Join | 非测试 Go 代码 41 处（热点谓词约 37 处） | 5.6 |
 | D10 | 性能 | 首页拉最多 500 条发现完整列表只用于计数和最近 8 条 | `overview/page.tsx:306`、`server/server.go:3311` | 5.7 |
-| D11 | 运维 | 空表膨胀约 114 MB；评分历史 187 MB 无保留策略；43 个临时文件来源不明 | PostgreSQL | 5.10、5.11 |
+| D11 | 运维 | 评分历史 187 MB 无保留策略；`side_question_sessions` 快照 17 MB；43 个临时文件来源不明 | PostgreSQL | 5.10、5.11 |
 | D12 | 运维 | Docker 约 69 GB 可回收，根分区 82% | Kali 主机 | 6.2 |
 | D13 | 可观测性 | 无按路由慢请求日志，未启用 `pg_stat_statements` | `server`、PostgreSQL | 5.10、6.1 |
 
@@ -57,11 +57,11 @@
 
 ### 2.2 数据库规模
 
-数据库总大小 553 MB。关键表：
+数据库总大小 553 MB（审计时点；复核时 556 MB）。关键表：
 
 | 对象 | 实际行数 / 大小 | 备注 |
 | --- | ---: | --- |
-| `tasks` | 约 4,784 行，平均行 1,516 B，基础行合计约 7.25 MB | 几乎全部为 `done`，仍未归档 |
+| `tasks` | 约 4,800 行（审计时 4,784），平均行 1,516 B，基础行合计约 7.25 MB | 几乎全部为 `done`，仍未归档 |
 | `exploration_nodes` | 5,185 行 / 5.5 MB | 单任务最大约 404 个节点（294 fact + 69 intent + 36 finding） |
 | `activity` | 27,494 行 / 29 MB | 指标查询已有 `idx_act_result_usage`、`idx_act_latest` |
 | `findings` | 36 行 | 当前很小，但真实使用会增长 |
@@ -71,16 +71,16 @@
 | `risk_verification_requests` | 17,803 行 / 6.6 MB | 有 retention 模块 |
 | `risk_intel_cves` | 18,421 行 / 21 MB | 5.5 小时 835 次顺序扫描（约 1,538 万行读取） |
 | `asset_entry_score_history` | 110,451 行 / 187 MB，平均 2,427 B/行 | append-only 触发器，无保留策略 |
-| `task_asset_links` | 0 行，但占 62 MB | 空表膨胀 |
-| `task_asset_refs` | 0 行，但占 35 MB | 空表膨胀 |
-| `side_question_sessions` | 0 行，但占 17 MB | 空表膨胀 |
+| `task_asset_links` | 254,633 行 / 62 MB（heap 35 MB + index 27 MB） | 真实业务数据：覆盖 1,407 个任务、1,698 个资产；PK `(task_id, asset_id)` 无重复 |
+| `task_asset_refs` | 254,633 行 / 35 MB（heap 19 MB + index 16 MB） | 真实业务数据：覆盖同样的 1,407 个任务；PK `(task_id, asset_ref_id, role)` 无重复 |
+| `side_question_sessions` | 106 行 / 17 MB（heap 16 KB + index 80 KB + TOAST ≈17 MB） | 真实数据：`snapshot` JSONB 平均约 134 KB、最大约 271 KB，占用来自 TOAST 内容，不是空表膨胀 |
 
 ### 2.3 PostgreSQL 统计（约 5.5 小时窗口）
 
 - 事务提交 1,279,166，回滚 14,782；缓存命中率 99.90%；死锁 0。
 - `temp_files = 43`、`temp_bytes ≈ 202 MB`：存在排序 / 聚合落盘，但尚无 `pg_stat_statements` 无法定位到具体 SQL（见 5.10）。
 - 顺序扫描热点：`assets` 17,966 次 / 3,177 万行读取；`settings` 282,682 次 / 2,714 万行读取；`risk_intel_cves` 835 次 / 1,538 万行读取。
-- `pg_stat_user_tables.n_live_tup` 有明显滞后（如 `asset_entry_score_history` 显示 2,434，实际 `COUNT(*)` 为 110,451），容量判断以 `COUNT(*)` 为准。
+- `pg_stat_user_tables.n_live_tup` 有明显滞后（如 `asset_entry_score_history` 显示 2,434，实际 `COUNT(*)` 为 110,451；`task_asset_links` / `task_asset_refs` 曾显示 0，实际各 254,633 行），容量判断一律以 `COUNT(*)` 为准，不能把 `n_live_tup = 0` 当作空表。
 
 ### 2.4 前端与 Engine 侧事实
 
@@ -101,25 +101,38 @@
 
 **方案**
 
-1. 新增服务端分页参数：
+1. 新增服务端分页参数，**同时保留旧响应形状**：
 
 ```text
-GET /api/tasks?page=1&limit=20&status=&company=&category=&q=&sort=created_desc
-→ { items: TaskDTO[], total, page, page_size, active, counts?: { [status]: number } }
+GET /api/tasks?page=1&limit=20&status=&company=&category=&q=&sort=id_desc
+（带 page / limit）→ { items: TaskDTO[], total, page, page_size, active }
+（不带 page / limit）→ 保持旧形状 { tasks: TaskDTO[], active }
 ```
+
+   前端不要直接改变 `api.tasks()` 的返回类型（现为 `{ tasks: Task[]; active: string }`），应新增分页方法（如 `api.tasksPage(params)`），逐个调用方迁移。当前调用方共 4 处：
+   - `overview/page.tsx` → 改用首页摘要接口（见第 3 点）；
+   - `function/tasks/page.tsx` → 改分页接口。该页现在是**前端全量过滤/排序/分页**：过滤含 `status / category / 关键词（name、category_name、description、goal、id）`，排序含 `id / created / duration / status` 四种，并且是跨页多选（`selectedIds` 在翻页后保留）。服务端分页必须把这 4 个过滤条件和排序下推，否则总数与页面内容会错。其中 `id`、`created` 可直接下推；`status` 排序需把前端 `STATUS_OPTIONS` 顺序映射成 SQL `CASE`；`duration` 依赖 resolved status（running 时用 now，否则 `completed_unix` 或 `last_activity_unix`）与 activity 最大时间，全量按 duration 排序需要先算出所有任务的 last activity，成本可能高于分页本身，需单独测量（必要时限制排序深度或在 UI 说明）。选中态只保存 id 集合，删除/暂停/恢复按 id 调用现有批量接口，不依赖当前页是否仍包含这些任务。
+   - `access/webshell/webshell-workspace.tsx`、`access/c2/c2-session-detail.tsx` → 下拉选择器只渲染 `id / name / description`（`task.name || task.description || #id`），改用轻量 `GET /api/tasks?view=selector&company=&q=&limit=200`（或 `/api/tasks/options`），支持按名称/描述搜索；不要给下拉框拉完整 DTO。
 
 2. `TaskListMetrics` 只对当前页任务计算：先分页拿到任务的 `id / exploration_id`，再把这些 id 作为参数传入 metrics 查询（`WHERE task.id = ANY($1)`）。不再对所有任务做全量 LATERAL。
-3. 首页不要消费完整任务列表：新增轻量摘要接口，例如 `GET /api/tasks/summary?company=`，只返回：
+3. 首页不要消费完整任务列表：新增轻量摘要接口：
 
 ```text
-{ total, by_status: { running, paused, queued, done, failed, ... }, recent: TaskDTO[<= 8] }
+GET /api/tasks/summary?company=
+{
+  total,
+  by_status: { running, paused, queued, done, failed, timeout, created, ... },
+  recent: TaskDTO[5]
+}
 ```
 
-   首页只用摘要和最近任务，任务页才拉分页列表。
-4. WebShell/C2 等选择器改用 `GET /api/tasks?view=selector&company=&limit=200`（或独立 `/api/tasks/options`），仅返回 `id/name/status/description`，并支持按名称搜索；不要把完整 DTO 和指标给下拉框。
-5. **兼容策略**：无分页参数的 `/api/tasks` 暂时保留旧语义（返回完整列表），避免一次性破坏未迁移调用方；迁移完所有前端调用后，再评估把旧语义收敛到默认分页。分页推荐使用游标（`before_id` / `before_created_at`）或至少限制最大页深，避免深 `OFFSET`。
-6. 置顶排序：现有列表把 pinned 任务排最前（`server/manager.go:2287`）。分页时不要对全量 DTO 排序后截断，先按 `pinned_at IS NOT NULL DESC, pinned_at DESC, id DESC` 只取轻量列，或把 pinned 列表与普通列表分两段查询；设计时保留现有“置顶优先”的排序语义。
-7. 增加历史任务归档策略：`done` 任务长期停留在“当前”列表是根因之一；可在 N 天无活动后自动归档（复用现有 archive 机制），并提供配置项，不要默认删除数据。
+   - `total` 对应首页当前 `tasks.length`；`by_status` 对应 `tasksByStatus`；`recent` 对应首页 `sortedTasks`：按 `last_activity_unix ?? created_unix` 降序取前 **5**（不是按 id）。另注意：现首页 `api.tasks()` 未传 `company`（展示全局任务），摘要接口若带 `company` 必须明确产品口径；保持现状则首页不传，按企业过滤属于行为变更需单独确认。
+   - 首页最近任务表还用到这些字段，`recent` 不能只返回 id：`id`、`description`、`status`、`engine_mode`、`goals_total`、`goals_met`、`in_flight`、`last_activity_unix`、`created_unix`。
+   - **`by_status` 不能简单用 `SELECT status, count(*) FROM tasks GROUP BY status`**：`resolvedTaskStatus()`（`server/server.go:2004`）会把 `paused`、`queued` 标志和引擎内存态（`ReadyFor && Started`）折算成 `paused / queued / running / created`，与 `tasks.status` 列并不总是一致。建议终态（done / failed / timeout）计数下推 SQL；非终态任务数量少，由 Manager 句柄经 `resolvedTaskStatus` 在 Go 侧计数，保证和现网 UI 完全一致。
+   - `recent` 依赖每个任务的 last activity（metrics 的 activity max + `engine.LastActivity` 内存心跳）。SQL 取 top-5 时需保留此语义（例如先按 activity 最大时间与 created 的较大值排序取 5 条，再只对这 5 条算 metrics），并用 `EXPLAIN (ANALYZE, BUFFERS)` 在 4.8k 任务规模验证；不要为省事改成按 `created_at` 排序。
+4. **兼容策略**：无分页参数的 `/api/tasks` 暂时保留旧语义（返回完整列表），避免一次性破坏未迁移调用方；迁移完所有前端调用后，再评估把旧语义收敛到默认分页。任务页现有页码交互保留 `LIMIT/OFFSET` 即可（当前约 4.8k 行，最大页深有上限），同时给 `limit` 设硬上限（如 100）；只有实测深页 `OFFSET` 变慢时才改游标。
+5. 置顶排序：现有列表及任务页 `compareTasks()` 始终把 pinned 任务排最前：`(pinned_at IS NOT NULL) DESC, pinned_at DESC`，其后才应用用户选择的主排序（默认 `id DESC`），相同时以 `id DESC` 兜底。服务端分页的 `ORDER BY` 必须同样实现；`company` 过滤目前在 Go 层对全量列表过滤（`server/server.go:1966`），分页后必须下推到 SQL（按任务关联的企业范围），否则 `total` 与分页结果都会错。
+6. 增加历史任务归档策略：`done` 任务长期停留在“当前”列表是根因之一；可在 N 天无活动后自动归档（复用现有 archive 机制），并提供配置项，不要默认删除数据。
 
 **SQL 示例（分页后只算当前页）**
 
@@ -128,7 +141,7 @@ WITH page AS (
   SELECT *
   FROM tasks
   WHERE deleted_at IS NULL
-  ORDER BY created_at DESC, id DESC
+  ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC, id DESC
   LIMIT $1 OFFSET $2
 )
 SELECT
@@ -328,7 +341,7 @@ for _, in := range fr {
 | --- | --- | --- | --- |
 | P0 | `TaskListMetricsAll`（`db/exploration.go:1973`） | 4,782 行全量 79.9 ms / 117,184 buffers；分页 20 行 0.65 ms / 586 buffers | 分页后只算当前页；见 3.1、5.3 |
 | P0 | `/api/stats`（`server/server.go:1904`） | 读取最多 10 万 intent + 1 万 goal 的完整节点只为计数 | `GROUP BY kind,state`；见 3.2、5.4 |
-| P1 | `settingsPayload()`（`server/server.go:5065`） | 约 30 次 `GetSetting`；`settings` 5.5 小时被顺序扫描 282,682 次 / 2,714 万行 | 单次 `key = ANY($1)` 批量查询 / 短 TTL 缓存；见 5.5 |
+| P1 | `settingsPayload()`（`server/server.go:5065`） | 约 27–28 次单键 `GetSetting`；`settings` 表 5.5 小时被顺序扫描 282,682 次 / 2,714 万行（多条读取路径叠加） | 单次 `key = ANY($1)` 批量查询 / 短 TTL 缓存；见 5.5 |
 | P1 | `AssetStore.CountsByType*` / `Overview` / `Facets` / `Health` | `assets` 5.5 小时顺序扫描 17,966 次 / 3,177 万行读取；计数一次 2.376 ms / 5,626 buffers | 去掉 `COALESCE(quality,'ok')`；短期缓存；见 5.6 |
 | P1 | `overview` 的 `api.findings()` | 无分页时最多 500 条完整 DTO，每 5 秒拉一次，页面只做计数 / 最近 8 条 | 改 `findingStats` + `limit=8`；见 5.7 |
 | P2 | `activity` 指标 / `latest_activity` | 现有 `idx_act_result_usage`、`idx_act_latest` 已走 Index Only Scan，单任务成本低 | 保持索引；分页后自然减负；见 5.8 |
@@ -346,7 +359,7 @@ for _, in := range fr {
 **改写**
 
 - handler 先确定当前页（例如 20 个任务 id），调用新函数 `TaskListMetricsByTasks(ids)`；SQL 的 `WHERE` 用 `task.id = ANY($1)` 或 CTE `LIMIT/OFFSET` 先裁剪任务集合（见 3.1 示例）。
-- 首页摘要只做状态计数，不做 5 个 LATERAL：
+- 首页摘要的终态状态计数可下推 SQL，不做 5 个 LATERAL：
 
 ```sql
 SELECT status, count(*) FROM tasks
@@ -354,7 +367,7 @@ WHERE deleted_at IS NULL
 GROUP BY status;
 ```
 
-  实测 0.759 ms / 112 buffers（Index Only Scan `idx_tasks_status`）。
+  实测 0.759 ms / 112 buffers（Index Only Scan `idx_tasks_status`）。注意这条 SQL 只统计 `tasks.status` 列；`paused / queued / running / created` 等非终态由 `resolvedTaskStatus()` 结合 `paused`、`queued` 标志与引擎内存态得出，需在 Go 侧用 Manager 句柄计数（非终态数量少），不能直接把 `GROUP BY status` 的结果当作首页 `by_status`。
 - 若后续 `findings` 增长导致分页后的 finding 计数仍有明显堆读取，再评估候选覆盖索引 `findings(task_id, severity)`（见 5.9）。
 - `exploration_nodes` 的 goal/running 计数继续使用 `idx_expnodes_part(exploration_id, kind)`；分页后每次只探测 ≤20 个任务，无需改索引。
 
@@ -401,9 +414,9 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_expnodes_running_intent
 
 **现状**
 
-- `server/server.go:5065` 的 `settingsPayload()` 触发大量 `GetSetting / GetBool / GlobalTaskBudget / ConcurrencyLimit / notifyLimits / loadRiskReviewConfig` 等调用；每个最终执行一条 `SELECT value FROM settings WHERE key=$1`。
-- `settings` 只有 96 行、1 个主键索引，但查询在 5.5 小时内发生 282,682 次 Seq Scan、读取 2,714 万行（约 14 次/秒）。这是小表 + 大量往返的典型放大：不是单条 SQL 慢，而是调用次数多。
-- 首页每 5 秒请求 `/api/settings`，多标签页时还会成倍放大。
+- `server/server.go:5065` 的 `settingsPayload()` 每次调用最终执行约 **27–28 条**单键查询 `SELECT value FROM settings WHERE key=$1`（`task_concurrency_enabled` 关闭时 27 条，开启时 28 条）：`python_interpreter` 1、`ConcurrencyLimit` 1–2、`notifyLimits` 2、`GlobalTaskBudget` 2、`loadRiskReviewConfig` 7、`agent_traffic_binding` 1、`triageProfileID` + `triageMinConfidence` 2、`Workers` 1、`LLMPoolEnabled` + `LLMPoolBindFallback` 2、`llm_price_currency` 1、`llm_quota_alerts_enabled` 1、constraints 注入开关 2、`noa_compaction` 1、notify 3（enabled / public base url / digest）。`WebSearch()`、`TrafficEnabled()`、`LLMRecordEnabled()`、`GlobalProxy()` 读的是内存字段，不查库。
+- `settings` 只有 96 行、1 个主键索引，但 5.5 小时内发生 282,682 次 Seq Scan、读取 2,714 万行（约 14 次/秒）；复核时点已增长到 293,781 次 / 2,820 万行。首页每 5 秒请求一次 `/api/settings`，仅这一项约贡献 27 × 0.2 ≈ 5.4 次/秒，其余来自其他轮询接口与请求内散落的 `GetBool / GetSetting` 标志读取、以及直接 `SELECT ... FROM settings` 的路径（如 `server/finding_retests.go`、`db/guardrail_audit.go` 等）。**不能把这 28 万次扫描全部归因于 `settingsPayload()`**；精确占比需开启 `pg_stat_statements` 后确认，但 `settingsPayload()` 的单次 27–28 条往返是确定可优化的。
+- 小表 + 大量往返的典型放大：不是单条 SQL 慢，而是调用次数多；多标签页还会成倍放大。
 
 **方案（按顺序）**
 
@@ -413,22 +426,28 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_expnodes_running_intent
 SELECT key, value FROM settings WHERE key = ANY($1::text[]);
 ```
 
-   `settingsPayload()` 收集本次需要的所有 key，一次查询后在内存中组装；secret setting 仍在 Go 层解密。实测 6 个 key 的批量查询为 0.025 ms / 2 buffers；30 个查询合并为 1 次往返。
+   `settingsPayload()` 收集本次需要的所有 key，一次查询后在内存中组装；批量读取应封装在 `db` 包内并复用 `secretSetting` / `openSecret` 解密逻辑，避免绕过 secret setting 的解密。实测 6 个 key 的批量查询为 0.025 ms / 2 buffers；27–28 个 key 的批量需实施时复测（仍为 1 次往返）。
 2. **请求级缓存**：同一请求内多个 helper 读取同一个 key 时只查一次（request-scoped map）。
-3. **进程级短 TTL 缓存（可选）**：所有设置写入路径 `SetSetting` / `InsertSettingIfAbsent` / 事务内设置写入后失效缓存；若存在多副本，TTL 设 5–30 秒并用数据库 revision 校验。单副本部署下可直接用进程内缓存；不要引入 Redis。
+3. **进程级短 TTL 缓存（可选）**：注意 settings 的写入并未全部走 `SetSetting` / `InsertSettingIfAbsent`，还有多处事务内直接 `INSERT INTO settings ... ON CONFLICT` / `DELETE FROM settings`（如 `db/guardrail_audit.go`、`db/pending_limits.go`、`db/target_pins.go`、`db/access_plane.go`、`server/finding_retests.go`、`db/finding_case_global_ops.go`）。因此不能只在这些 helper 里挂失效钩子就宣称一致：
+   - 最简做法：纯 TTL 5–15 秒、不做主动失效（设置类数据短暂陈旧可接受）；
+   - 若要求写入即生效：先把写入收敛到统一 helper，或在数据库层加 `settings_revision`（写入触发器递增）并让缓存按 revision 校验。单副本部署下可用进程内缓存，不要引入 Redis。
 4. 首页 `/api/settings` 降为 60 秒或聚焦刷新（见 4.1），进一步降低调用频率。
 
 **注意**
 
 - secret setting 解密逻辑不能绕过；
-- `SetSetting` 的调用分布在多个文件和事务中（如 `db/guardrail_audit.go`、`db/pending_limits.go`、`server/server.go` 等），缓存失效必须覆盖事务内写路径，否则会出现设置读到旧值；
-- 如果只做“一次批量读取 + 首页降频”，即使不加进程缓存也已把 96 行表扫描从约 14 次/秒降到很低。
+- 实施前后用 `pg_stat_statements` 对比 `settings` 的 `calls`，确认下降幅度与剩余来源（若剩余仍高，优先定位其它每请求读取的标志，而不是继续给 96 行表加索引）；
+- 先做“一次批量读取 + 首页降频”（低风险、可独立回滚），进程级缓存作为可选项。
 
 ### 5.6 Q4：资产聚合查询去掉多余 `COALESCE`，恢复正确执行计划
 
 **根因**
 
-- schema 中 `assets.quality` 已经是 `TEXT NOT NULL DEFAULT 'ok'`（`db/schema.sql:80`、迁移 `:112-115`），但非测试代码里仍有 40 处 `COALESCE(...quality,'ok') = 'ok'`（检索口径含 `a.quality` 别名，不含迁移脚本；分布在 `db/assets.go`、`db/asset_health.go`、`db/asset_facets.go`、`db/asset_archive.go`、`db/asset_probes.go`、`db/companies.go` 等）。
+- schema 中 `assets.quality` 已经是 `TEXT NOT NULL DEFAULT 'ok'`（`db/schema.sql:80`、迁移 `:112-115`），但非测试 Go 代码里仍有 **41 处** `COALESCE(...quality,'ok')` 写法（检索口径含 `a.quality` 别名，不含测试与迁移脚本）。逐处分类：
+  - 37 处是字面量谓词（`COALESCE(quality,'ok') = 'ok'` 或 `= 'suspicious'`），分布在 `db/assets.go`（13，另有 1 处是输出列）、`db/asset_families.go`（5）、`db/asset_dsl.go`（4）、`db/asset_facets.go`（3）、`db/asset_quality_store.go`（1，另有 2 处参数化谓词）、`db/asset_archive.go`、`db/asset_probes.go`、`db/asset_health.go`、`db/asset_priority_bands.go`、`db/asset_priority_top.go`、`db/asset_collection_gaps.go`、`db/assets_geoip.go`、`db/companies.go`、`db/company_logos.go`、`db/company_asset_analytics.go`、`server/icp.go`（各 1）；
+  - 2 处是 `db/asset_quality_store.go:32`、`:62` 的参数化谓词 `COALESCE(quality,'ok') = $1`（调用方已校验 `$1` 只取 `ok` / `suspicious`）；
+  - 1 处是 `db/assets.go:1980` 的 `SELECT` 输出列（不是谓词）；
+  - 1 处是 `db/company_snapshot_diff.go:119` 的 `CASE WHEN COALESCE(a.quality,'ok') <> 'ok'`。
 - `COALESCE(...) = 'ok'` 对优化器不可用于统计估算，导致本来 1,786 行的表被估算为 9 行，进而选择 **Nested Loop Anti Join**：对 `assets` 每一行做一次 `asset_refs` 索引探测（1,786 次，命中后全部被 `archived_at IS NOT NULL` 过滤掉，实际归档 0 条）。
 
 **实测对比（`CountsByType` 等价 SQL，1,786 条资产 / 1,786 条 asset_refs）**
@@ -442,11 +461,11 @@ SELECT key, value FROM settings WHERE key = ANY($1::text[]);
 
 **改写**
 
-- 将所有热路径的 `COALESCE(quality,'ok')` 改为 `quality='ok'`（数据已无 NULL，schema 已 NOT NULL；全量清理 40 处以保持一致性）。
+- **只改热路径谓词**：把 `CountsByType*`、`Overview`、`FacetCountsScoped`、`PriorityBandCounts`、`Health`、`asset_families`、`asset_dsl` 等热点查询里的字面量谓词 `COALESCE(quality,'ok') = 'ok'` 改为 `quality = 'ok'`（列已 `NOT NULL`，语义等价，且能恢复行数估算）。不要在 41 处上做无条件全局替换：`db/assets.go:1980` 的 `SELECT` 输出列保留（输出展示防御），`db/company_snapshot_diff.go:119` 的 CASE 属低频快照对比可保留；`db/asset_quality_store.go` 的 2 处参数化谓词在 `$1` 仅限 `ok/suspicious` 的前提下可等价改 `quality = $1`，属审核抽屉低频路径，可一并改或暂留。
 - `assetArchivedPredicateSQL` 继续使用 `NOT EXISTS`；当语句中质量谓词改为 sargable 后，优化器已自动选择 Hash Anti Join。
 - 资产 `Overview` 目前执行 4 条 SQL（总览聚合、type 分布、source 分布、top companies），其中总览聚合还包含多个 `EXISTS`（截图 artifact、asset_completion）。优化顺序：
   1. 先应用 `quality='ok'` 修复并用 `EXPLAIN (ANALYZE, BUFFERS)` 复测；
-  2. 再按企业 / unassigned 维度加 15–30 秒缓存，资产写入、补全、归档、归属变更时失效；
+  2. 再按企业 / unassigned 维度加 15–30 秒纯 TTL 缓存（第一版不做逐写路径失效，避免漏掉某个写入口）；
   3. 若仍慢，再合并 type/source/top companies 为一个 CTE（一次扫描 assets），或引入物化汇总表（数据量到 10 万级再考虑）。
 - 同样处理 `FacetCountsScoped`、`PriorityBandCounts`、`Health` 中的 `COALESCE(quality,'ok')`；`Health` 里逐行 `EXISTS` 对 `asset_http_details` / `asset_completion` 等也可在缓存后观察是否需要汇总字段。
 
@@ -470,7 +489,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_refs_external_archived
 **验收**
 
 - `CountsByType*` 单次 < 1 ms、buffers < 500（1,786 条资产规模）；
-- 缓存命中时 < 0.5 ms；资产写入后缓存正确失效；
+- 缓存命中时 < 0.5 ms；TTL 内允许旧值，超过 TTL 必须反映最新数据；若后续改为主动失效，则写入后必须立即可见；
 - `EXPLAIN` 中不再出现 `COALESCE` 读取导致的行数估算 9；不再出现 1,786 次逐行 anti join 探测。
 
 ### 5.7 Q5：Findings 查询与概览
@@ -478,12 +497,18 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_refs_external_archived
 **现状**
 
 - `findings` 表当前仅 36 行，`idx_findings_task(task_id, created_at DESC)`、`idx_findings_status(status, created_at DESC)`、`idx_findings_report_state(report_state, created_at DESC)`、`idx_findings_time(created_at DESC)` 已存在；当前不是瓶颈。
-- `FindingStatsForFilter`（`db/findings.go:1401`）执行 4 条查询：总览聚合、vulnclass DISTINCT、任务下拉 GROUP BY，以及归档任务汇总；`findingStats` 已有 15 秒 `cachedJSONRead` 缓存（`server/server.go:3459`）。
-- 首页每 5 秒调用 `api.findings(undefined, company)`，无分页参数时最多返回 500 条完整摘要 DTO（`server/server.go:3311`），再由前端 `resolveFindingListAssets` 批量取资产、`attachFindingCaseIDs`，页面实际用于计数和最近 8 条。
+- `FindingStatsForFilter`（`db/findings.go:1401`）执行 3 条常规查询：总览聚合、vulnclass DISTINCT、任务下拉 GROUP BY；仅在无任何筛选（`bareWhere == ""`）时再合并 `archivedTaskAggregates()` 的归档任务汇总。`findingStats` 已有 15 秒 `cachedJSONRead` 缓存（`server/server.go:3459`）。
+- 首页每 5 秒调用 `api.findings(undefined, company)`，无分页参数时最多返回 500 条完整摘要 DTO（`server/server.go:3311`）；服务端还会 `resolveFindingListAssets` 批量解析资产、`attachFindingCaseIDs`。但首页实际只用到三样东西：
+  - "Confirmed findings" 卡片：`findings.length`（总数）与 `findingsBySev`（critical / high / medium / low 计数）；
+  - 24 小时新增数：`findings.filter(ts 在 24h 内).length`；
+  - 最近发现列表：按 `ts` 降序前 8 条，仅渲染 `id`、`severity`、`vulnclass`、`task_description`、`summary`、`ts`（不使用资产与 finding case 信息）。
 
 **方案**
 
-1. 首页改为 `findingStats` + `?limit=8` 的最近发现（可新增 `recent_findings` 到摘要接口，避免第二次请求）；不再拉 500 条。
+1. 首页不再拉 500 条，拆成“真实统计 + 轻量最近 8 条”：
+   - 总数与严重度分布直接取 `findingStats` 的 `total / critical / high / medium / low`（与当前列表同为无筛选口径）。注意：现状在总数 > 500 时会截断少算，改后用真实总数属于**行为修正**，需在验收中说明；`findingStats.total` 是全部 finding（含 pending 等），不是只算 confirmed 状态，如果要改口径必须单独确认，不要顺手改。
+   - 24 小时新增数：在 `FindingStatsForFilter` 总览聚合中增加 `last_24h`（`COUNT(*) FILTER (WHERE f.created_at >= now() - interval '24 hours')`）。归档任务汇总只有计数没有逐条时间，只能统计活跃 findings 表；实施时需核对现状列表是否包含归档任务 finding，确保口径一致。
+   - 最近 8 条：新增轻量读取（如 `GET /api/findings?view=compact&limit=8&company=`，或在 findingStats/首页摘要里附 `recent_findings` 避免额外请求），只查 `findings` 表渲染所需列（id、severity、vulnclass、task_description、summary、created_at），按 `created_at DESC, id DESC` 取 8 条。**不要复用完整分页 DTO 流程**：`ListFindingSummariesPage` 会做资产解析与 `attachFindingCaseIDs`，首页用不到。重复项默认排除规则（`duplicate_of IS NULL`）与原列表保持一致。
 2. 保留 `FindingStatsForFilter` 的 15 秒缓存；如果发现数增长到 10 万级并出现慢查询，再评估：
    - 为筛选列（`vulnclass`、`severity`、`task_id`、`status`）建立组合索引（按真实查询组合，而非每列一个）；
    - 任务下拉（`GROUP BY task_id`）可改为单独的 `task_finding_counts` 汇总表或至少加 `(task_id)` 覆盖索引。
@@ -578,27 +603,19 @@ LIMIT 20;
 
 ### 5.11 数据治理与维护
 
-1. **空表膨胀回收**（可立即做，安排低峰期）：
+1. **三张业务表的容量核查（纠正“空表膨胀 114 MB”的早期误判）**：经 `COUNT(*)` 与 `pg_class` 复核：
+   - `task_asset_links`：254,633 行，总 62 MB（heap 35 MB + 索引 27 MB），覆盖 1,407 个任务、1,698 个资产，PK `(task_id, asset_id)` 无重复；
+   - `task_asset_refs`：254,633 行，总 35 MB（heap 19 MB + 索引 16 MB），PK `(task_id, asset_ref_id, role)` 无重复；
+   - `side_question_sessions`：106 行（106 个不同 `session_key`，每会话 1 行），总 17 MB，其中 heap 16 KB + 索引 80 KB，其余几乎全部在 TOAST；`snapshot` JSONB 平均约 134 KB/行、最大约 271 KB，是真实会话快照。
 
-```sql
--- 先确认业务无写入、无依赖长事务
-SELECT count(*) FROM task_asset_links;
-SELECT count(*) FROM task_asset_refs;
-SELECT count(*) FROM side_question_sessions;
--- 确有 0 行且不再使用：TRUNCATE 或 VACUUM (FULL, ANALYZE)
-VACUUM (FULL, ANALYZE) task_asset_links;
-VACUUM (FULL, ANALYZE) task_asset_refs;
-VACUUM (FULL, ANALYZE) side_question_sessions;
-```
-
-   当前分别释放约 62 MB / 35 MB / 17 MB；`VACUUM FULL` 会持 `ACCESS EXCLUSIVE` 锁，需维护窗口；更安全的在线方案是 `pg_repack`（如可用）。不要直接对还有历史数据的表执行 `TRUNCATE`。
+   结论：三张表都是**活跃业务数据**，不是空表膨胀。`pg_stat_user_tables.n_live_tup = 0` 只是统计信息滞后（实际 `COUNT(*)` 为 25 万 / 106）。**不要对它们执行 `TRUNCATE` 或把 `VACUUM FULL` 当“清理”动作**（`VACUUM FULL` 只会重写/压缩，不会删除 25 万行业务数据，还会持 `ACCESS EXCLUSIVE` 锁）。`task_asset_links/refs` 每任务约 180 条资产关联，若确实需要降低关联规模，应作为独立的“任务-资产关联保留/归档策略”评估；`side_question_sessions` 每会话只有 1 行，17 MB 来自单行快照过大，若要降低占用需限制/裁剪快照内容，而不是清理表。
 2. **评分历史保留策略**：`asset_entry_score_history` 110,451 行 / 187 MB，触发器 `asset_entry_score_history_append_only` 禁止 UPDATE / DELETE。需通过迁移定义保留窗口（例如 180 天）与归档方式：
    - 方案 A：按时间分区，过期分区 `DROP TABLE`（不改触发器语义）；
    - 方案 B：保留期外数据先导出归档，再以受控方式清理（需调整触发器 / 专用维护函数）。
    先确认业务对历史评分回溯的需求，再定窗口；不要简单把触发器删掉。
 3. **风险表 retention 已有模块**（`db/risk_review_retention.go`）：确认调度器启用并观察 `risk_review_suggestions` / `risk_verification_requests` 的清理效果；`risk_review_suggestions` 现有 5,398 dead tuples，依赖 autovacuum。
 4. **统计信息**：大批量导入（资产、CVE、风险匹配）后执行 `ANALYZE`（已有 autovacuum，但低峰期可手动 `ANALYZE assets; ANALYZE findings;`），确保谓词变更后行数估算准确。
-5. **备份 / 磁盘**：数据库 553 MB，`data` 目录约 13 GB；清理空表和 Docker 缓存前先确认备份任务（`scripts/backup.sh`）正常。
+5. **备份 / 磁盘**：数据库 553 MB（复核时 556 MB），`data` 目录约 13 GB；清理 Docker 缓存前先确认备份任务（`scripts/backup.sh`）正常。
 
 ### 5.12 数据库专项实施顺序与验收
 
@@ -606,13 +623,14 @@ VACUUM (FULL, ANALYZE) side_question_sessions;
 
 | 接口 / 查询 | 测试规模 | 目标 |
 | --- | --- | ---: |
-| `GET /api/tasks?page=1&limit=20` | 4,784 条任务 | p95 < 100 ms，响应体 < 200 KB，不随历史任务数线性增长 |
-| `GET /api/tasks/summary` | 同上 | p95 < 30 ms，SQL ≤ 2 条 |
+| `GET /api/tasks?page=1&limit=20` | 约 4,800 条任务 | p95 < 100 ms，响应体 < 200 KB，不随历史任务数线性增长 |
+| `GET /api/tasks/summary` | 同上 | p95 < 30 ms，响应 KB 级，SQL 条数固定（不随任务数增长） |
 | `GET /api/stats`（单任务） | 任意节点数 | p95 < 20 ms，不读取 payload；节点 1,000+ 时仍稳定 |
 | `GET /api/settings` | 96 行 settings | p95 < 10 ms，SQL ≤ 1 条（缓存命中 0 条） |
 | `GET /api/assets/counts` | 1,786 条资产 | p95 < 10 ms（缓存命中 < 1 ms），buffers < 500 |
 | `GET /api/assets/overview` | 同上 | 未缓存 p95 < 50 ms；缓存命中 < 2 ms |
 | `GET /api/findings?page=1&limit=20` | 36 条（当前） | p95 < 100 ms；数据 10 万级时重新评估索引 / 游标 |
+| `GET /api/findings?view=compact&limit=8`（或摘要附带） | 36 条（当前） | 不解析资产 / case，p95 < 20 ms |
 | 首页整轮轮询（全部请求并发） | 测试库规模 | 单轮请求数下降 ≥ 30%，任务相关响应体下降 ≥ 90% |
 
 **查询 / 索引评审规范（写入 PR 检查项）**
@@ -637,14 +655,14 @@ VACUUM (FULL, ANALYZE) side_question_sessions;
    - 是否需要 `idx_findings_task_severity`、`idx_asset_refs_external_archived` 等候选索引；
    - risk / calendar 查询是否需要缓存或预聚合；
    - 临时文件来源与 `work_mem` 是否需要局部调整。
-7. 维护窗口执行空表回收、评分历史保留策略、Docker 清理。
+7. 维护窗口执行评分历史保留策略、Docker 安全清理（见 6.2；不使用无条件的 `-af`）；`task_asset_links/refs`、`side_question_sessions` 只做增长观察，不做清理。
 
 **验收（DB 专项）**
 
-- `EXPLAIN (ANALYZE, BUFFERS)` 与基线对比有记录；所有改写不改变接口返回字段与排序（除明确的性能优化项）。
+- `EXPLAIN (ANALYZE, BUFFERS)` 与基线对比有记录；所有改写不改变接口返回字段与排序（除明确的性能优化项）；分页前后 `{tasks,active}` 旧形状仍可用，任务页各过滤 / 排序组合逐页结果与改造前一致；首页 `total`、`by_status`、`recent` 与现 UI 一致（`recent` 仍按 last activity，而非 created/id）。
 - 任务列表第一页 `< 100 ms`、响应体 `< 200 KB`；全量任务数从 1 万增长到 10 万时，首页任务摘要耗时基本不变。
 - `/api/stats` 不再读取 `payload`，耗时不随节点 payload 增长；单任务 404 节点 ≤ 1 ms。
-- `/api/settings` 单次请求 SQL 数从约 30 条降到 1 条（或缓存命中 0 条），首页不再每 5 秒请求。
+- `/api/settings` 单次请求 SQL 数从约 27–28 条降到 1 条（批量；缓存命中时 0 条），首页不再每 5 秒请求；`pg_stat_statements` 中 `settings` 的 calls 明显下降并能解释剩余来源。
 - 资产计数查询 `< 1 ms`（1,786 条资产）且 buffers 显著低于 5,626；缓存命中后进一步下降。
 - `pg_stat_statements` 中不再有由轮询引起的百万级 seq_scan；`temp_bytes` 的来源可解释；新增索引全部有前后对比。
 - 所有改写通过现有关键测试：`go test ./db ./server ./intercept`（Kali Go 环境）+ 前端 `npx tsc --noEmit`、Biome、`next build`。
@@ -666,16 +684,23 @@ VACUUM (FULL, ANALYZE) side_question_sessions;
 - 卷 107 个，总 15.33 GB，7.7 GB 可回收；
 - 容器 13 个（9 running）。
 
-建议在 `scripts/update.sh` / `scripts/deploy-kali.ps1` 部署前增加：
+**不要**把 `docker image prune -af` / `docker builder prune -af` 无条件写进 `scripts/update.sh` 或 `scripts/deploy-kali.ps1`：
+
+- `-a` 会删除**所有**未被容器引用的镜像，不只是 `<none>` 悬空镜像；手工保留的回滚镜像、其它项目的旧镜像都会被删；
+- `builder prune -af` 会清空全部构建缓存，之后每次构建都全量重来（更慢，且依赖网络重新下载）。
+
+建议：
 
 ```bash
 docker system df
-docker image prune -af          # 只删除无容器引用的镜像，保留正在使用的镜像
-docker builder prune -af        # 构建缓存
-# 卷清理必须人工确认，或先用 docker volume ls 检查未被引用的卷，禁止默认 prune
+docker image prune -f            # 仅清理 dangling（<none>）镜像，安全
+docker builder prune -f --filter "until=168h"   # 按需保留近 7 天构建缓存，语法先在目标 Docker 版本确认
 ```
 
-并可设置磁盘阈值告警（如根分区 > 85% 时提示）；避免构建过程写满磁盘导致部署失败。清理前先确认没有需要保留的旧版本回滚镜像。
+- `docker image prune -af` / `docker builder prune -af` 仅作为**人工维护**命令：先 `docker image ls` 列出候选项，确认需要保留的回滚镜像（必要时先 `docker tag` 固定），再执行；
+- 卷清理必须人工确认（`docker volume ls` 核对未被引用的卷），部署脚本禁止自动 `docker volume prune`；
+- 保留 `deploy-kali.ps1:47` 已有的“可用空间 < 8 GiB 时拒绝构建并提示清理”检查，并可增加根分区 > 85% 告警；
+- 上述 33.8 GB 镜像 / 27.7 GB 构建缓存 / 7.7 GB 卷是审计时点（复核时未变）的快照，执行前重新 `docker system df`。
 
 ### 6.3 其它部署资源
 
@@ -700,7 +725,7 @@ docker builder prune -af        # 构建缓存
 3. **第三批（观测与治理）**
    - 慢请求日志、`pg_stat_statements`、`log_temp_files` 分析；
    - 按实测添加候选索引；
-   - 空表回收、评分历史保留、Docker 清理与磁盘告警。
+   - 评分历史保留策略、Docker 安全清理与磁盘告警（不做“空表回收”，见 5.11 纠正）。
 
 ### 7.2 总验收
 
@@ -726,8 +751,8 @@ docker builder prune -af        # 构建缓存
 
 ```text
 主机: 4 vCPU / 7.7 GiB RAM / 根分区 197G 已用 153G (82%)
-数据库: 553 MB
-tasks: 4,784 条未删除（几乎全部 done），平均行 1,516 B，合计约 7.25 MB
+数据库: 553 MB（复核时 556 MB）
+tasks: 4,784 条未删除（审计时点；复核时约 4,800），平均行 1,516 B，合计约 7.25 MB
 exploration_nodes: 5,185 行
 activity: 27,494 行 / 29 MB
 findings: 36 行
@@ -736,13 +761,17 @@ asset_refs: 1,786 行（external 1,786，archived 0）
 risk_review_suggestions: 29,957 行 / 18 MB
 risk_verification_requests: 17,803 行 / 6.6 MB
 risk_intel_cves: 18,421 行 / 21 MB
-asset_entry_score_history: 110,451 行 / 187 MB
-task_asset_links: 0 行 / 62 MB（空表膨胀）
-task_asset_refs: 0 行 / 35 MB
-side_question_sessions: 0 行 / 17 MB
+asset_entry_score_history: 110,451 行 / 187 MB（复核时 111,006 行）
+task_asset_links: 254,633 行 / 62 MB（heap 35 MB + index 27 MB；真实业务数据）
+task_asset_refs: 254,633 行 / 35 MB（heap 19 MB + index 16 MB；真实业务数据）
+side_question_sessions: 106 行 / 17 MB（heap 16 KB + index 80 KB + TOAST ≈17 MB；快照合法数据）
 ```
 
+> 口径说明：以上行数为 2026-12-29 审计快照，系统仍在写入，复核时 `tasks` 约 4,800、`asset_entry_score_history` 111,006、数据库 556 MB。`pg_stat_user_tables.n_live_tup` 严重滞后：复核时 `task_asset_links` / `task_asset_refs` 的 `n_live_tup` 均为 0，但 `COUNT(*)` 各为 254,633；不得用 `n_live_tup` 判断空表。
+
 ### A.2 关键 SQL 对比
+
+> 以下均为单次 `EXPLAIN (ANALYZE, BUFFERS)` 的实测值（非 p95 压测）。`settings` 批量查询样本为 6 个 key，不是 27–28 个 key；全量批量需实施时复测。
 
 ```text
 # TaskListMetricsAll：全量（4,782 行）
@@ -785,6 +814,8 @@ seq_scan / seq_tup_read 前端:
   risk_intel_cves             835 / 15,381,535
 ```
 
+复核时 `settings` 已增长到 `293,781 / 28,202,976`，与“每 5 秒轮询 + 单次约 27–28 条单键查询 + 其它请求内标志读取”的持续放大一致；具体占比待 `pg_stat_statements` 确认。
+
 ### A.4 复现命令
 
 ```bash
@@ -794,6 +825,18 @@ docker compose exec -T postgres psql -U suncrow -d suncrow -P pager=off
 ```
 
 进入 `psql` 后使用 `\timing on` 与 `EXPLAIN (ANALYZE, BUFFERS, TIMING) <SQL>;` 对比；所有测量均为只读查询，不修改线上数据。
+
+### A.5 二轮 review 修订记录（2026-12-29）
+
+| 原稿结论 | 复核结果 | 修订 |
+| --- | --- | --- |
+| `task_asset_links` / `task_asset_refs` / `side_question_sessions` 为空表膨胀共 114 MB | 实际分别 254,633 行 / 62 MB、254,633 行 / 35 MB、106 行 / 17 MB（TOAST 快照），均为真实业务数据；`n_live_tup=0` 是统计滞后 | 删除“空表回收 / TRUNCATE / VACUUM FULL”建议；改为增长观察，5.11 重写 |
+| `settingsPayload()` 每次约 30 次查询；settings 28 万次扫描都来自它 | 逐项计数为 27–28 条（依并发开关）；`settings` 读取还来自其它轮询/请求路径，不能全部归因 | 摘要、5.2 热点表、D8、5.5 改为 27–28 条并拆分归因；补充分类批量 API、secret 解密与缓存失效边界 |
+| 首页摘要返回 `{total, by_status, recent<=8}`、`GROUP BY status` 即可 | 首页 `recent` 实际取 5 条并按 last activity 排序，表格需要 9 个字段；`resolvedTaskStatus` 与 `tasks.status` 列不完全一致 | 3.1/5.3 补全字段、排序、pinned-first、company 过滤下推与非终态 Go 侧计数 |
+| `/api/tasks` 直接返回 `{items,total,page,page_size,active}` | 现 `api.tasks()` 返回 `{tasks,active}`，4 处调用；任务页还依赖前端过滤/排序（含 duration/status 定制）与跨页多选 | 3.1 增加兼容策略、调用方迁移清单、过滤/排序下推范围与 duration 排序成本提示 |
+| 全量替换 40 处 `COALESCE(quality,'ok')` | 非测试 Go 代码共 41 处：37 字面量谓词 + 2 参数化谓词 + 1 SELECT 输出列 + 1 CASE 比较；仅热点谓词需改 | 5.6 改为“只改热路径谓词”，逐类说明保留项 |
+| 部署脚本执行 `docker image prune -af` + `docker builder prune -af` | `-a` 会删除所有未被容器引用的镜像（含回滚镜像）并清空全部构建缓存 | 6.2 改为默认仅 `docker image prune -f` + 按时间过滤构建缓存，`-af` 仅人工维护 |
+| 首页用 `findingStats` + `limit=8` 即可替代 `findings` | 首页还需要 24h 新增数、最近 8 条渲染字段；分页 DTO 会解析资产/case 属额外开销；现状 >500 条会少算 | 5.7 拆为 stats（加 `last_24h`）+ 轻量 compact 最近 8 条，并注明总数口径修正 |
 
 ## 附录 B：ARTEX 上游近期更新评审（2026-12-26，保留）
 
