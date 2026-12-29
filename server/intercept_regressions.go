@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -92,7 +93,7 @@ func (s *Server) interceptCreateRegressionSample(w http.ResponseWriter, r *http.
 	if ruleID != nil {
 		if *ruleID <= 0 {
 			ruleID = nil
-		} else if !s.regressionRuleExists(pg, *ruleID) {
+		} else if !s.regressionRuleExists(r.Context(), pg, *ruleID) {
 			writeErr(w, 404, "rule not found")
 			return
 		}
@@ -137,8 +138,8 @@ func (s *Server) interceptDeleteRegressionSample(w http.ResponseWriter, r *http.
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
-func (s *Server) regressionRuleExists(pg *db.DB, id int64) bool {
-	rules, err := pg.ListInterceptRules()
+func (s *Server) regressionRuleExists(ctx context.Context, pg *db.DB, id int64) bool {
+	rules, err := pg.ListInterceptRulesCtx(ctx)
 	if err != nil {
 		return false
 	}

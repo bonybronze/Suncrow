@@ -109,8 +109,10 @@ export default function ScanJobsPage() {
   const [deleteTargets, setDeleteTargets] = React.useState<ScanJob[]>([]);
   const [deleteBusy, setDeleteBusy] = React.useState(false);
   const [bulkBusy, setBulkBusy] = React.useState(false);
+  const loadSeq = React.useRef(0);
 
   const load = React.useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const r = await api.scanJobs({
         status: status === "all" ? undefined : status,
@@ -118,6 +120,7 @@ export default function ScanJobsPage() {
         limit: pageSize,
         offset: (page - 1) * pageSize,
       });
+      if (seq !== loadSeq.current) return;
       const nextTotal = r.total ?? 0;
       if (nextTotal === 0 && page > 1) {
         setPage(1);
@@ -128,9 +131,11 @@ export default function ScanJobsPage() {
       setProgress(r.progress ?? {});
       setTotal(nextTotal);
     } catch (err) {
-      toast.error(t("Failed to load scan jobs: {error}", { error: (err as Error).message }));
+      if (seq === loadSeq.current) {
+        toast.error(t("Failed to load scan jobs: {error}", { error: (err as Error).message }));
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [status, origin, page, pageSize]);
 

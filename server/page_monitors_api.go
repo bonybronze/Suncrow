@@ -17,7 +17,7 @@ func (s *Server) listPageMonitors(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("company_id"); raw != "" {
 		companyID, _ = strconv.ParseInt(raw, 10, 64)
 	}
-	monitors, err := s.m.pg.ListPageMonitors(companyID)
+	monitors, err := s.m.pg.ListPageMonitorsCtx(r.Context(), companyID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

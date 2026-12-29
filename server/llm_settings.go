@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"strings"
 
 	"github.com/LCUstiEcho/suncrow/db"
@@ -15,10 +16,15 @@ const (
 // per-profile price fields. Prices are never converted; changing this setting
 // re-labels existing numbers.
 func llmPriceCurrency(pg *db.DB) string {
+	return llmPriceCurrencyCtx(context.Background(), pg)
+}
+
+func llmPriceCurrencyCtx(ctx context.Context, pg *db.DB) string {
 	if pg == nil {
 		return llmPriceCurrencyDefault
 	}
-	raw, ok, err := pg.GetSetting(settingLLMPriceCurrency)
+	values, err := pg.GetSettingsCtx(ctx, []string{settingLLMPriceCurrency})
+	raw, ok := values[settingLLMPriceCurrency]
 	if err != nil || !ok {
 		return llmPriceCurrencyDefault
 	}

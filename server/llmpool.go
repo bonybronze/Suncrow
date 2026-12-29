@@ -371,7 +371,7 @@ type LLMPoolMemberStatus struct {
 // llmPoolStatus reports the whole picture for the LLM page: whether failover is
 // on, the resolved chain order, and each profile's breaker state. Excluded
 // profiles are listed too (flagged), so the user can see why one isn't in line.
-func (s *Server) llmPoolStatus() map[string]any {
+func (s *Server) llmPoolStatus(ctx context.Context) map[string]any {
 	out := map[string]any{
 		"enabled":       false,
 		"bind_fallback": false,
@@ -383,7 +383,7 @@ func (s *Server) llmPoolStatus() map[string]any {
 	out["enabled"] = s.m.LLMPoolEnabled()
 	out["bind_fallback"] = s.m.LLMPoolBindFallback()
 
-	all, err := s.m.pg.ListProfiles()
+	all, err := s.m.pg.ListProfilesCtx(ctx)
 	if err != nil {
 		return out
 	}

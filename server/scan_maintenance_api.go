@@ -24,7 +24,7 @@ func (s *Server) listScanMaintenanceSchedules(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
-	items, err := store.ListScanMaintenanceSchedules()
+	items, err := store.ListScanMaintenanceSchedulesCtx(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

@@ -1206,7 +1206,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           taskId
             ? api.interceptTaskPage(taskId, page, pageSize, filter)
             : api.interceptHistoryPage(page, pageSize, filter),
-          api.interceptPending(),
+          api.interceptPending(taskId ? { task_id: taskId } : undefined),
         ]);
         if (id !== request.current) return;
         if (history.status === "fulfilled") {

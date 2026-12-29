@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -264,7 +265,13 @@ func (s *CompanyStore) DeleteCompanyWithAssets(id int64, deleteAssets bool) (ass
 
 // ListCompanies returns all companies with scope and asset count.
 func (s *CompanyStore) ListCompanies() ([]*CompanyWithScope, error) {
-	rows, err := s.db.Query(`
+	return s.ListCompaniesCtx(context.Background())
+}
+
+// ListCompaniesCtx returns all companies with scope and asset count, using
+// batched scope and logo reads instead of issuing queries per company.
+func (s *CompanyStore) ListCompaniesCtx(ctx context.Context) ([]*CompanyWithScope, error) {
+	rows, err := s.db.QueryContext(ctx, `
 SELECT c.id, c.name, c.nkey, c.logo, c.created_at::text, c.updated_at::text,
        COUNT(DISTINCT a.id) AS asset_count
 FROM companies c
@@ -283,21 +290,52 @@ ORDER BY c.name`)
 			&cws.CreatedAt, &cws.UpdatedAt, &cws.AssetCount); err != nil {
 			return nil, err
 		}
-		if err := s.EnrichCompanyLogo(&cws.Company); err != nil {
-			return nil, err
-		}
+		cws.Scope = []ScopeRule{}
 		out = append(out, cws)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 
-	// fetch scope rules for each company
+	if len(out) == 0 {
+		return out, nil
+	}
+	ids := make([]int64, 0, len(out))
+	byID := make(map[int64]*CompanyWithScope, len(out))
 	for _, cws := range out {
-		cws.Scope, err = s.GetScope(cws.ID)
-		if err != nil {
+		ids = append(ids, cws.ID)
+		byID[cws.ID] = cws
+	}
+
+	scopeRows, err := s.db.QueryContext(ctx, `
+SELECT id, company_id, kind,
+       COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, COALESCE(reason,'')
+FROM company_scope
+WHERE company_id = ANY($1::bigint[])
+ORDER BY company_id, id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer scopeRows.Close()
+	for scopeRows.Next() {
+		var rule ScopeRule
+		if err := scopeRows.Scan(&rule.ID, &rule.CompanyID, &rule.Kind,
+			&rule.Domain, &rule.Net, &rule.Value, &rule.Raw, &rule.Reason); err != nil {
 			return nil, err
 		}
+		if cws := byID[rule.CompanyID]; cws != nil {
+			cws.Scope = append(cws.Scope, rule)
+		}
+	}
+	if err := scopeRows.Err(); err != nil {
+		return nil, err
+	}
+
+	if err := s.enrichCompanyLogosBatch(ctx, out, ids); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

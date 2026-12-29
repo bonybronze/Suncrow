@@ -27,6 +27,7 @@ export type DashboardLive = {
   stats: Stats | null;
   settings: Settings | null;
   pending: InterceptPending[];
+  pendingTotal: number;
   activity: Activity[];
 };
 
@@ -82,6 +83,7 @@ export const initialDashboardPageState: DashboardPageState = {
     stats: null,
     settings: null,
     pending: [],
+    pendingTotal: 0,
     activity: [],
   },
   system: {

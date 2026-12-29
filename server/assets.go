@@ -77,11 +77,11 @@ func (s *Server) companyStore() *db.CompanyStore {
 // companyHosts lists the hosts a company owns, for the views that filter on a
 // host string instead of an asset id (traffic). Empty for "all companies" and
 // for a company that owns no host yet.
-func (s *Server) companyHosts(id int64) ([]string, error) {
+func (s *Server) companyHosts(ctx context.Context, id int64) ([]string, error) {
 	if id <= 0 || s.m.pg == nil {
 		return nil, nil
 	}
-	rows, err := s.m.pg.Query(`
+	rows, err := s.m.pg.QueryContext(ctx, `
 		SELECT DISTINCT COALESCE(NULLIF(domain, ''), NULLIF(ip, ''))
 		FROM assets
 		WHERE company_id = $1
@@ -111,7 +111,7 @@ func (s *Server) listCompanies(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "database unavailable")
 		return
 	}
-	companies, err := cs.ListCompanies()
+	companies, err := cs.ListCompaniesCtx(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

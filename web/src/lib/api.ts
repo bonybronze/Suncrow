@@ -3379,7 +3379,24 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/asset-intercept/rules/${id}/toggle`, { enabled }),
 
   // ---- intercept pending (ask) ----
-  interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
+  interceptPending: (params?: { task_id?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.task_id) sp.set("task_id", params.task_id);
+    if (params?.limit) sp.set("limit", String(params.limit));
+    const query = sp.toString();
+    return get<{ pending: InterceptPending[] }>(`/intercept/pending${query ? `?${query}` : ""}`).then((r) =>
+      arr(r.pending),
+    );
+  },
+  interceptPendingPage: (params: { task_id?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params.task_id) sp.set("task_id", params.task_id);
+    if (params.limit) sp.set("limit", String(params.limit));
+    return get<{ pending: InterceptPending[]; total?: number }>(`/intercept/pending?${sp}`).then((r) => ({
+      pending: arr(r.pending),
+      total: r.total ?? r.pending?.length ?? 0,
+    }));
+  },
   interceptPendingCount: () => get<{ count: number }>("/intercept/pending?count_only=1").then((r) => r.count ?? 0),
   interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
   interceptDecide: (id: number, decision: "allowed" | "denied") =>

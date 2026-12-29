@@ -875,7 +875,12 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 // ArchivedAggregateStats returns compact summaries used by global dashboards so
 // cold data does not disappear from historical totals.
 func (d *DB) ArchivedAggregateStats() ([]json.RawMessage, error) {
-	rows, err := d.Query(`SELECT archive.aggregate_stats
+	return d.ArchivedAggregateStatsCtx(context.Background())
+}
+
+// ArchivedAggregateStatsCtx is ArchivedAggregateStats with request cancellation.
+func (d *DB) ArchivedAggregateStatsCtx(ctx context.Context) ([]json.RawMessage, error) {
+	rows, err := d.QueryContext(ctx, `SELECT archive.aggregate_stats
 FROM task_archives archive
 JOIN tasks task ON task.id=archive.task_id
 WHERE task.archived_at IS NOT NULL`)

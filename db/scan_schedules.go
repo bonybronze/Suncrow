@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -222,6 +223,11 @@ RETURNING id`,
 
 // ListScanSchedules returns soft-deleted rows excluded by default.
 func (s *ScanStore) ListScanSchedules(companyID int64, includeDeleted bool) ([]scan.Schedule, error) {
+	return s.ListScanSchedulesCtx(context.Background(), companyID, includeDeleted)
+}
+
+// ListScanSchedulesCtx is ListScanSchedules with request cancellation.
+func (s *ScanStore) ListScanSchedulesCtx(ctx context.Context, companyID int64, includeDeleted bool) ([]scan.Schedule, error) {
 	where := `WHERE deleted_at IS NULL`
 	args := []any{}
 	if includeDeleted {
@@ -231,7 +237,7 @@ func (s *ScanStore) ListScanSchedules(companyID int64, includeDeleted bool) ([]s
 		args = append(args, companyID)
 		where += fmt.Sprintf(` AND company_id=$%d`, len(args))
 	}
-	rows, err := s.db.Query(`SELECT `+scanScheduleCols+` FROM scan_schedules `+where+` ORDER BY id DESC`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+scanScheduleCols+` FROM scan_schedules `+where+` ORDER BY id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

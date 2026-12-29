@@ -48,7 +48,7 @@ func (s *Server) listScanSchedules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	companyID, _ := strconv.ParseInt(r.URL.Query().Get("company_id"), 10, 64)
-	items, err := store.ListScanSchedules(companyID, r.URL.Query().Get("include_deleted") == "1")
+	items, err := store.ListScanSchedulesCtx(r.Context(), companyID, r.URL.Query().Get("include_deleted") == "1")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

@@ -2237,7 +2237,7 @@ func (s *Server) pgListProfiles(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	ps, err := pg.ListProfiles()
+	ps, err := pg.ListProfilesCtx(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -2668,7 +2668,7 @@ func (s *Server) pgLLMPoolStatus(w http.ResponseWriter, r *http.Request) {
 	if s.pg(w) == nil {
 		return
 	}
-	writeJSON(w, 200, s.llmPoolStatus())
+	writeJSON(w, 200, s.llmPoolStatus(r.Context()))
 }
 
 // pgLLMPoolReset clears a tripped profile's circuit breaker so the next call
@@ -2692,7 +2692,7 @@ func (s *Server) pgLLMPoolReset(w http.ResponseWriter, r *http.Request) {
 			s.llmHealth.Reset(id)
 		}
 	}
-	writeJSON(w, 200, s.llmPoolStatus())
+	writeJSON(w, 200, s.llmPoolStatus(r.Context()))
 }
 
 const maxModelRedirects = 5

@@ -195,7 +195,7 @@ func (s *Server) mcpToolsCall(w http.ResponseWriter, r *http.Request, req mcpRPC
 func (s *Server) mcpCallTool(ctx context.Context, principal *Principal, name string, args json.RawMessage) (any, error) {
 	switch name {
 	case "suncrow_list_companies":
-		return s.mcpListCompanies(args)
+		return s.mcpListCompanies(ctx, args)
 	case "suncrow_asset_overview":
 		return s.mcpAssetOverview(ctx, args)
 	case "suncrow_search_assets":
@@ -229,7 +229,7 @@ func (s *Server) mcpCallTool(ctx context.Context, principal *Principal, name str
 	}
 }
 
-func (s *Server) mcpListCompanies(args json.RawMessage) (any, error) {
+func (s *Server) mcpListCompanies(ctx context.Context, args json.RawMessage) (any, error) {
 	var in struct {
 		Search string `json:"search"`
 	}
@@ -240,7 +240,7 @@ func (s *Server) mcpListCompanies(args json.RawMessage) (any, error) {
 	if cs == nil {
 		return nil, errors.New("database unavailable")
 	}
-	companies, err := cs.ListCompanies()
+	companies, err := cs.ListCompaniesCtx(ctx)
 	if err != nil {
 		return nil, err
 	}

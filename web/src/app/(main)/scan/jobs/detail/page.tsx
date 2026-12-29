@@ -117,6 +117,7 @@ export default function ScanJobDetailPage() {
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState("");
   const [selectedItem, setSelectedItem] = React.useState<ScanWorkItem | null>(null);
+  const loadSeq = React.useRef(0);
   const [selectedData, setSelectedData] = React.useState<{
     title: string;
     value: unknown;
@@ -147,6 +148,7 @@ export default function ScanJobDetailPage() {
 
   const load = React.useCallback(async () => {
     if (!jobID) return;
+    const seq = ++loadSeq.current;
     try {
       const [detail, obs, cand, art] = await Promise.all([
         api.scanJob(jobID),
@@ -154,6 +156,7 @@ export default function ScanJobDetailPage() {
         api.scanJobCandidates(jobID, 200, true),
         api.scanJobArtifacts(jobID),
       ]);
+      if (seq !== loadSeq.current) return;
       setJob(detail.job);
       setSteps(detail.steps ?? []);
       setItems(detail.work_items ?? []);
@@ -169,9 +172,11 @@ export default function ScanJobDetailPage() {
       setCandidates(cand.candidates ?? []);
       setArtifacts(art.artifacts ?? []);
     } catch (err) {
-      toast.error(t("Failed to load scan job: {error}", { error: (err as Error).message }));
+      if (seq === loadSeq.current) {
+        toast.error(t("Failed to load scan job: {error}", { error: (err as Error).message }));
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [jobID, obsView, obsPage, obsPageSize]);
 

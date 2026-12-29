@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -94,6 +95,11 @@ RETURNING id, company_id, asset_id, url, enabled, interval_minutes, last_hash,
 // ListPageMonitors returns summary rows; the potentially large snapshots are
 // omitted and fetched by GetPageMonitor only when the diff dialog opens.
 func (d *DB) ListPageMonitors(companyID int64) ([]PageMonitor, error) {
+	return d.ListPageMonitorsCtx(context.Background(), companyID)
+}
+
+// ListPageMonitorsCtx is ListPageMonitors with request cancellation.
+func (d *DB) ListPageMonitorsCtx(ctx context.Context, companyID int64) ([]PageMonitor, error) {
 	q := `
 SELECT id, company_id, asset_id, url, enabled, interval_minutes, last_hash,
        previous_hash, last_checked_at, last_changed_at, last_error, created_by, created_at, updated_at
@@ -104,7 +110,7 @@ FROM page_monitors`
 		args = append(args, companyID)
 	}
 	q += ` ORDER BY created_at DESC, id DESC`
-	rows, err := d.Query(q, args...)
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

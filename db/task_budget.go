@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"strconv"
 	"strings"
@@ -24,14 +25,24 @@ type TaskBudgetConfig struct {
 // TaskBudgetConfigFor returns the stored overrides and global defaults for a
 // task. A missing task returns sql.ErrNoRows, which the caller maps to 404.
 func (d *DB) TaskBudgetConfigFor(taskID int64) (TaskBudgetConfig, error) {
+	return d.TaskBudgetConfigForCtx(context.Background(), taskID)
+}
+
+// TaskBudgetConfigForCtx is TaskBudgetConfigFor with request cancellation and
+// one batched settings read for both global defaults.
+func (d *DB) TaskBudgetConfigForCtx(ctx context.Context, taskID int64) (TaskBudgetConfig, error) {
 	var out TaskBudgetConfig
-	err := d.QueryRow(`SELECT COALESCE(budget_tokens,0), COALESCE(budget_turns,0)
+	err := d.QueryRowContext(ctx, `SELECT COALESCE(budget_tokens,0), COALESCE(budget_turns,0)
 FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&out.OverrideTokens, &out.OverrideTurns)
 	if err != nil {
 		return TaskBudgetConfig{}, err
 	}
-	out.DefaultTokens = d.globalTaskBudget(SettingTaskBudgetTokens)
-	out.DefaultTurns = d.globalTaskBudget(SettingTaskBudgetTurns)
+	settings, err := d.GetSettingsCtx(ctx, []string{SettingTaskBudgetTokens, SettingTaskBudgetTurns})
+	if err != nil {
+		return TaskBudgetConfig{}, err
+	}
+	out.DefaultTokens = parseGlobalTaskBudget(settings[SettingTaskBudgetTokens])
+	out.DefaultTurns = parseGlobalTaskBudget(settings[SettingTaskBudgetTurns])
 	return out, nil
 }
 
@@ -45,6 +56,10 @@ func (d *DB) globalTaskBudget(key string) int64 {
 	if err != nil || !ok {
 		return 0
 	}
+	return parseGlobalTaskBudget(raw)
+}
+
+func parseGlobalTaskBudget(raw string) int64 {
 	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 	if err != nil || n < 0 {
 		return 0

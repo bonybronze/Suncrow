@@ -93,7 +93,12 @@ WHERE (pending.id IS NULL OR pending.state NOT IN ('archive_queued','archiving')
 // that cannot currently be archived. Dependents already queued for archiving do
 // not block their source because the FIFO worker will compact them first.
 func (d *DB) TaskArchiveBlockers() (map[int64]int64, error) {
-	rows, err := d.Query(`SELECT relation.source_task_id, MIN(child.id)` + archiveBlockerScope + `
+	return d.TaskArchiveBlockersCtx(context.Background())
+}
+
+// TaskArchiveBlockersCtx is TaskArchiveBlockers with request cancellation.
+func (d *DB) TaskArchiveBlockersCtx(ctx context.Context) (map[int64]int64, error) {
+	rows, err := d.QueryContext(ctx, `SELECT relation.source_task_id, MIN(child.id)`+archiveBlockerScope+`
 GROUP BY relation.source_task_id`)
 	if err != nil {
 		return nil, err

@@ -124,22 +124,22 @@ func (s *Server) pgUsageStats(w http.ResponseWriter, r *http.Request) {
 	if days > 3650 {
 		days = 3650
 	}
-	byProfile, err := pg.UsageByProfileDays(days)
+	byProfile, err := pg.UsageByProfileDaysCtx(r.Context(), days)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	byModel, err := pg.UsageByModel(days)
+	byModel, err := pg.UsageByModelCtx(r.Context(), days)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	byTask, err := pg.UsageByTask(days, 20)
+	byTask, err := pg.UsageByTaskCtx(r.Context(), days, 20)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	daily, err := pg.UsageDaily(days)
+	daily, err := pg.UsageDailyCtx(r.Context(), days)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -163,7 +163,7 @@ func (s *Server) pgUsageStats(w http.ResponseWriter, r *http.Request) {
 		totals.Cost = &cost
 	}
 	writeJSON(w, 200, map[string]any{
-		"days": days, "price_currency": llmPriceCurrency(s.m.pg),
+		"days": days, "price_currency": llmPriceCurrencyCtx(r.Context(), s.m.pg),
 		"totals": totals, "by_profile": byProfile, "by_model": byModel,
 		"by_task": byTask, "daily": daily,
 	})

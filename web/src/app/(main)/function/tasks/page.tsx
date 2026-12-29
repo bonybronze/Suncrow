@@ -411,10 +411,10 @@ export default function TasksPage() {
   const lastRef = React.useRef<string>("");
   const loadSeq = React.useRef(0);
 
-  const load = React.useCallback(() => {
+  const load = React.useCallback(async () => {
     const seq = ++loadSeq.current;
-    api
-      .tasksPage({
+    try {
+      const r = await api.tasksPage({
         page,
         limit: pageSize,
         companyId,
@@ -423,30 +423,28 @@ export default function TasksPage() {
         q: query,
         sort: sortField,
         order: sortDirection,
-      })
-      .then((r) => {
-        if (seq !== loadSeq.current) return;
-        const next = r.items.map((t) => (t.id === r.active ? { ...t, active: true } : t));
-        const sig = JSON.stringify({ items: next, total: r.total });
-        if (sig === lastRef.current) return;
-        lastRef.current = sig;
-        setTasks(next);
-        setTotal(r.total);
-        setSelectedMeta((prev) => {
-          let changed = false;
-          const merged = { ...prev };
-          for (const task of next) {
-            if (task.id in merged) {
-              merged[task.id] = task;
-              changed = true;
-            }
-          }
-          return changed ? merged : prev;
-        });
-      })
-      .catch(() => {
-        // Polling is best-effort; the next interval retries automatically.
       });
+      if (seq !== loadSeq.current) return;
+      const next = r.items.map((t) => (t.id === r.active ? { ...t, active: true } : t));
+      const sig = JSON.stringify({ items: next, total: r.total });
+      if (sig === lastRef.current) return;
+      lastRef.current = sig;
+      setTasks(next);
+      setTotal(r.total);
+      setSelectedMeta((prev) => {
+        let changed = false;
+        const merged = { ...prev };
+        for (const task of next) {
+          if (task.id in merged) {
+            merged[task.id] = task;
+            changed = true;
+          }
+        }
+        return changed ? merged : prev;
+      });
+    } catch {
+      // Polling is best-effort; the next interval retries automatically.
+    }
   }, [categoryFilter, companyId, page, pageSize, query, sortDirection, sortField, statusFilter]);
 
   const loadCategories = React.useCallback(() => {
@@ -462,7 +460,7 @@ export default function TasksPage() {
   }, []);
 
   React.useEffect(() => {
-    load();
+    void load();
     const stopPolling = setVisibleInterval(load, POLL_MS);
     return stopPolling;
   }, [load]);
@@ -480,7 +478,7 @@ export default function TasksPage() {
   const refreshCategoriesAndTasks = React.useCallback(() => {
     lastRef.current = "";
     loadCategories();
-    load();
+    void load();
   }, [load, loadCategories]);
 
   const loadAllTasksForDialogs = React.useCallback(() => api.tasks(companyId).then((r) => r.tasks), [companyId]);
@@ -544,7 +542,7 @@ export default function TasksPage() {
         } else {
           toast.success(deleteSummary(result));
         }
-        load();
+        void load();
       } catch (e) {
         toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
         throw e;
@@ -576,7 +574,7 @@ export default function TasksPage() {
       } finally {
         // Refresh regardless of outcome: failures usually mean the state changed, and re-fetching restores the right button shape.
         lastRef.current = "";
-        load();
+        void load();
       }
     },
     [load],
@@ -588,7 +586,7 @@ export default function TasksPage() {
         await api.renameTask(task.id, name);
         toast.success(t("Task #{id} renamed", { id: task.id }));
         lastRef.current = "";
-        load();
+        void load();
       } catch (error) {
         toast.error(t("Rename failed: {error}", { error: (error as Error).message }));
         throw error;
@@ -604,7 +602,7 @@ export default function TasksPage() {
         await api.pinTask(task.id, !pinned);
         toast.success(pinned ? t("Task #{id} unpinned", { id: task.id }) : t("Task #{id} pinned", { id: task.id }));
         lastRef.current = "";
-        load();
+        void load();
       } catch (error) {
         toast.error(
           pinned
@@ -624,7 +622,7 @@ export default function TasksPage() {
         toast.success(t("Task #{id} queued for archiving", { id: task.id }));
         setActiveTab("archived");
         lastRef.current = "";
-        load();
+        void load();
       } catch (error) {
         toast.error(t("Archive failed: {error}", { error: (error as Error).message }));
         throw error;
@@ -704,7 +702,7 @@ export default function TasksPage() {
             : t("{count} tasks failed to delete: {details}", { count: failed.length, details: head }),
         );
       }
-      load();
+      void load();
     },
     [load],
   );
@@ -746,7 +744,7 @@ export default function TasksPage() {
     clearSelection();
     setActiveTab("archived");
     lastRef.current = "";
-    load();
+    void load();
   }, [archivableTaskIDs, clearSelection, load, setActiveTab]);
 
   const controlSelectedTasks = React.useCallback(
@@ -782,7 +780,7 @@ export default function TasksPage() {
           );
         }
         lastRef.current = "";
-        load();
+        void load();
       } catch (error) {
         toast.error(
           action === "pause"
@@ -1808,8 +1806,10 @@ function TaskArchivesPanel({ onChanged, canOperate }: { onChanged: () => void; c
   const [selected, setSelected] = React.useState<Set<number>>(() => new Set());
   const [loading, setLoading] = React.useState(true);
   const pendingRestoreIDs = React.useRef(new Set<number>());
+  const loadSeq = React.useRef(0);
 
   const load = React.useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const result = await api.taskArchives({
         page,
@@ -1817,6 +1817,7 @@ function TaskArchivesPanel({ onChanged, canOperate }: { onChanged: () => void; c
         q: query.trim(),
         state: stateFilter === "all" ? undefined : stateFilter,
       });
+      if (seq !== loadSeq.current) return;
       setArchives(result.items);
       setTotal(result.total);
       setSelected((current) => {
@@ -1826,6 +1827,7 @@ function TaskArchivesPanel({ onChanged, canOperate }: { onChanged: () => void; c
       const pending = [...pendingRestoreIDs.current];
       if (pending.length > 0) {
         const states = await Promise.allSettled(pending.map((id) => api.taskArchive(id)));
+        if (seq !== loadSeq.current) return;
         let restored = false;
         states.forEach((state, index) => {
           if (state.status !== "rejected" || !(state.reason instanceof Error)) return;
@@ -1836,9 +1838,11 @@ function TaskArchivesPanel({ onChanged, canOperate }: { onChanged: () => void; c
         if (restored) onChanged();
       }
     } catch (error) {
-      toast.error(t("Failed to load the archive list: {error}", { error: (error as Error).message }));
+      if (seq === loadSeq.current) {
+        toast.error(t("Failed to load the archive list: {error}", { error: (error as Error).message }));
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [onChanged, page, pageSize, query, stateFilter]);
 

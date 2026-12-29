@@ -594,7 +594,7 @@ func (s *Server) operatorIngestCompanies(r *http.Request) []int64 {
 	if s.m == nil || s.m.pg == nil {
 		return nil
 	}
-	companies, err := s.m.pg.Companies().ListCompanies()
+	companies, err := s.m.pg.Companies().ListCompaniesCtx(r.Context())
 	if err != nil {
 		return nil
 	}

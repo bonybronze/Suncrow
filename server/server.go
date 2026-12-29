@@ -2054,7 +2054,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	var sortMetrics map[int64]db.TaskListMetrics
 	if paged && sortField == "duration" {
 		var err error
-		sortMetrics, err = s.m.PG().TaskListMetricsAll()
+		sortMetrics, err = s.m.PG().TaskListMetricsAllCtx(r.Context())
 		if err != nil {
 			log.Printf("[tasks] sort metrics query failed: %v", err)
 			writeErr(w, http.StatusServiceUnavailable, "task metrics unavailable")
@@ -2161,7 +2161,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	if paged {
 		metrics, err = s.m.PG().TaskListMetricsByTasksCtx(r.Context(), expIDs)
 	} else {
-		metrics, err = s.m.PG().TaskListMetricsAll()
+		metrics, err = s.m.PG().TaskListMetricsAllCtx(r.Context())
 	}
 	if err != nil {
 		log.Printf("[tasks] list metrics query failed: %v", err)
@@ -2172,7 +2172,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	if paged {
 		archiveBlockers, err = s.m.PG().TaskArchiveBlockersForCtx(r.Context(), taskIDs)
 	} else {
-		archiveBlockers, err = s.m.PG().TaskArchiveBlockers()
+		archiveBlockers, err = s.m.PG().TaskArchiveBlockersCtx(r.Context())
 	}
 	if err != nil {
 		log.Printf("[tasks] archive blocker query failed: %v", err)
@@ -5135,7 +5135,7 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	size := atoiDefault(q.Get("size"), 100)
 	// company narrows the list to the hosts that company owns, so the page
 	// follows the sidebar switcher like every other asset-backed view.
-	hosts, err := s.companyHosts(int64(atoiDefault(q.Get("company"), 0)))
+	hosts, err := s.companyHosts(r.Context(), int64(atoiDefault(q.Get("company"), 0)))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

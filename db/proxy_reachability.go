@@ -491,8 +491,16 @@ func (s *ProxyNodeStore) Coverage(ctx context.Context, companyID int64) (*ProxyC
 		args = append(args, companyID)
 		where += fmt.Sprintf(" AND a.company_id=$%d", len(args))
 	}
+	type coverageCompany struct {
+		id         int64
+		name       string
+		snapshot   []ProxyScopeEntry
+		seen       map[string]bool
+		scopeRules []ProxyScopeEntry
+		scopeSeen  map[string]bool
+	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT a.company_id, c.name
+SELECT a.company_id, c.name, a.scope_snapshot
 FROM company_authorizations a
 JOIN companies c ON c.id=a.company_id
 `+where+`
@@ -501,44 +509,193 @@ ORDER BY a.company_id, a.id`, args...)
 		return nil, err
 	}
 	defer rows.Close()
-	type companyAuth struct {
-		id   int64
-		name string
-	}
-	var auths []companyAuth
+	var companies []*coverageCompany
+	byCompany := map[int64]*coverageCompany{}
+	authorizations := 0
 	for rows.Next() {
-		var a companyAuth
-		if err := rows.Scan(&a.id, &a.name); err != nil {
+		var id int64
+		var name string
+		var snapshot []byte
+		if err := rows.Scan(&id, &name, &snapshot); err != nil {
 			return nil, err
 		}
-		auths = append(auths, a)
+		authorizations++
+		entries, err := parseAuthorizationScope(snapshot)
+		if err != nil {
+			return nil, err
+		}
+		company := byCompany[id]
+		if company == nil {
+			company = &coverageCompany{
+				id:        id,
+				name:      name,
+				seen:      map[string]bool{},
+				scopeSeen: map[string]bool{},
+			}
+			byCompany[id] = company
+			companies = append(companies, company)
+		}
+		for _, entry := range entries {
+			key := entry.Kind + "\x00" + entry.Value
+			if company.seen[key] {
+				continue
+			}
+			company.seen[key] = true
+			company.snapshot = append(company.snapshot, entry)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	out := &ProxyCoverageResult{Authorizations: authorizations, Items: []ProxyCoverageItem{}}
+	if len(companies) == 0 {
+		return out, nil
+	}
+	for _, company := range companies {
+		sortProxyScopes(company.snapshot)
+	}
 
-	out := &ProxyCoverageResult{Authorizations: len(auths), Items: []ProxyCoverageItem{}}
-	seenCompany := map[int64]bool{}
-	for _, auth := range auths {
-		if seenCompany[auth.id] {
+	ids := make([]int64, 0, len(companies))
+	for _, company := range companies {
+		ids = append(ids, company.id)
+	}
+	scopeRows, err := s.db.QueryContext(ctx, `
+SELECT company_id, kind, COALESCE(domain,''), COALESCE(net::text,'')
+FROM company_scope
+WHERE company_id = ANY($1::bigint[]) AND approved_by_operator=TRUE
+  AND kind IN ('domain','ip','cidr')
+ORDER BY company_id, kind, COALESCE(domain,''), COALESCE(net::text,'')`, ids)
+	if err != nil {
+		return nil, err
+	}
+	for scopeRows.Next() {
+		var id int64
+		var kind, domain, cidr string
+		if err := scopeRows.Scan(&id, &kind, &domain, &cidr); err != nil {
+			_ = scopeRows.Close()
+			return nil, err
+		}
+		company := byCompany[id]
+		if company == nil {
 			continue
 		}
-		seenCompany[auth.id] = true
-		scopes, err := s.ProbeScope(ctx, auth.id)
+		entry, ok, err := normalizeProbeScope(kind, domain, cidr)
 		if err != nil {
-			if errors.Is(err, ErrProxyScopeEmpty) {
-				continue
-			}
+			_ = scopeRows.Close()
 			return nil, err
 		}
-		nodes, err := s.coverageNodes(ctx, auth.id)
-		if err != nil {
+		if !ok {
+			continue
+		}
+		key := entry.Kind + "\x00" + entry.Value
+		if company.scopeSeen[key] {
+			continue
+		}
+		company.scopeSeen[key] = true
+		company.scopeRules = append(company.scopeRules, entry)
+	}
+	if err := scopeRows.Err(); err != nil {
+		_ = scopeRows.Close()
+		return nil, err
+	}
+	if err := scopeRows.Close(); err != nil {
+		return nil, err
+	}
+
+	effective := make(map[int64][]ProxyScopeEntry, len(companies))
+	activeIDs := make([]int64, 0, len(companies))
+	for _, company := range companies {
+		sortProxyScopes(company.scopeRules)
+		scopes := company.scopeRules
+		if len(company.snapshot) > 0 {
+			scopes = intersectProxyScopes(company.snapshot, company.scopeRules)
+		}
+		if len(scopes) == 0 {
+			continue
+		}
+		effective[company.id] = scopes
+		activeIDs = append(activeIDs, company.id)
+	}
+	if len(activeIDs) == 0 {
+		return out, nil
+	}
+
+	nodeRows, err := s.db.QueryContext(ctx, `
+SELECT company_id, id::text, name FROM runners
+WHERE company_id = ANY($1::bigint[]) AND execution_mode='tunnel'
+  AND status='online' AND desired_state='active'
+ORDER BY company_id, lower(name), id`, activeIDs)
+	if err != nil {
+		return nil, err
+	}
+	nodesByCompany := make(map[int64][]proxyOnlineNode, len(activeIDs))
+	for nodeRows.Next() {
+		var id int64
+		var node proxyOnlineNode
+		if err := nodeRows.Scan(&id, &node.ID, &node.Name); err != nil {
+			_ = nodeRows.Close()
 			return nil, err
 		}
-		reach, err := s.coverageReachability(ctx, auth.id)
-		if err != nil {
+		nodesByCompany[id] = append(nodesByCompany[id], node)
+	}
+	if err := nodeRows.Err(); err != nil {
+		_ = nodeRows.Close()
+		return nil, err
+	}
+	if err := nodeRows.Close(); err != nil {
+		return nil, err
+	}
+
+	reachRows, err := s.db.QueryContext(ctx, `
+SELECT r.company_id, rr.runner_id::text, rr.kind, rr.value, COALESCE(rr.cidr::text,''),
+       COALESCE(array_to_string(rr.resolved_ips, ','),''),
+       rr.source, rr.port, rr.last_verified_at, COALESCE(rr.latency_ms,0)
+FROM runner_reachability rr
+JOIN runners r ON r.id=rr.runner_id
+WHERE r.company_id = ANY($1::bigint[]) AND r.execution_mode='tunnel'
+  AND r.status='online' AND r.desired_state='active'
+  AND rr.source IN ('probe','reported')
+  AND rr.last_verified_at > now() - interval '24 hours'
+ORDER BY r.company_id, rr.runner_id, rr.kind, rr.value,
+         rr.last_verified_at DESC, rr.port ASC`, activeIDs)
+	if err != nil {
+		return nil, err
+	}
+	reachByCompany := make(map[int64][]proxyReachabilityRow, len(activeIDs))
+	for reachRows.Next() {
+		var id int64
+		var rec proxyReachabilityRow
+		var resolved string
+		if err := reachRows.Scan(
+			&id, &rec.RunnerID, &rec.Kind, &rec.Value, &rec.CIDR, &resolved,
+			&rec.Source, &rec.Port, &rec.LastVerified, &rec.LatencyMillis,
+		); err != nil {
+			_ = reachRows.Close()
 			return nil, err
 		}
+		if resolved != "" {
+			rec.ResolvedIPs = strings.Split(resolved, ",")
+		}
+		reachByCompany[id] = append(reachByCompany[id], rec)
+	}
+	if err := reachRows.Err(); err != nil {
+		_ = reachRows.Close()
+		return nil, err
+	}
+	if err := reachRows.Close(); err != nil {
+		return nil, err
+	}
+
+	for _, auth := range companies {
+		scopes := effective[auth.id]
+		if len(scopes) == 0 {
+			continue
+		}
+		nodes := nodesByCompany[auth.id]
+		reach := reachByCompany[auth.id]
 		nodeNames := map[string]string{}
 		for _, node := range nodes {
 			nodeNames[node.ID] = node.Name
@@ -558,13 +715,12 @@ ORDER BY a.company_id, a.id`, args...)
 			}
 			nodeSeen := map[string]bool{}
 			for _, rec := range matched {
-				if nodeSeen[rec.RunnerID] {
-					continue
-				}
-				nodeSeen[rec.RunnerID] = true
-				item.NodeIDs = append(item.NodeIDs, rec.RunnerID)
-				if name := nodeNames[rec.RunnerID]; name != "" {
-					item.Nodes = append(item.Nodes, name)
+				if !nodeSeen[rec.RunnerID] {
+					nodeSeen[rec.RunnerID] = true
+					item.NodeIDs = append(item.NodeIDs, rec.RunnerID)
+					if name := nodeNames[rec.RunnerID]; name != "" {
+						item.Nodes = append(item.Nodes, name)
+					}
 				}
 				if item.LastVerifiedAt == nil || rec.LastVerified.After(*item.LastVerifiedAt) {
 					verified := rec.LastVerified.UTC()

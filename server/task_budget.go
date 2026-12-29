@@ -63,7 +63,7 @@ func (s *Server) taskBudgetStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
-	cfg, err := pg.TaskBudgetConfigFor(taskNum)
+	cfg, err := pg.TaskBudgetConfigForCtx(r.Context(), taskNum)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
@@ -72,7 +72,7 @@ func (s *Server) taskBudgetStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	tokens, turns, err := pg.TaskLLMSpend(id)
+	tokens, turns, err := pg.TaskLLMSpendCtx(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

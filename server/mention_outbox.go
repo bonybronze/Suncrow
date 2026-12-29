@@ -289,11 +289,11 @@ func (s *Server) dispatchAgentMessage(job db.MessageOutboxJob) error {
 func (s *Server) agentChatRunContext(convID int64, busyKey string, actorID int64) (context.Context, context.CancelCauseFunc) {
 	ctx, cancel := s.conversationRunContext(convID, busyKey)
 	ctx = agent.WithRunActor(ctx, actorID)
-	ctx = agent.WithIngestAllowedCompanies(ctx, s.ingestCompaniesForActor(actorID))
+	ctx = agent.WithIngestAllowedCompanies(ctx, s.ingestCompaniesForActor(ctx, actorID))
 	return ctx, cancel
 }
 
-func (s *Server) ingestCompaniesForActor(actorID int64) []int64 {
+func (s *Server) ingestCompaniesForActor(ctx context.Context, actorID int64) []int64 {
 	if actorID <= 0 || s.m == nil || s.m.pg == nil {
 		return nil
 	}
@@ -301,7 +301,7 @@ func (s *Server) ingestCompaniesForActor(actorID int64) []int64 {
 	if err != nil || u == nil || !perm.ForRole(u.Role).Has(perm.Operate) {
 		return nil
 	}
-	companies, err := s.m.pg.Companies().ListCompanies()
+	companies, err := s.m.pg.Companies().ListCompaniesCtx(ctx)
 	if err != nil {
 		return nil
 	}

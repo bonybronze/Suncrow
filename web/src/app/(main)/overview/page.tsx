@@ -231,7 +231,7 @@ export default function DashboardPage() {
   const companyId = useActiveCompanyID();
   const [state, dispatch] = React.useReducer(dashboardPageReducer, initialDashboardPageState);
   const { tasks, live, system, ops, tokenView } = state;
-  const { findings, findingStats, stats, settings, pending, activity } = live;
+  const { findings, findingStats, stats, settings, pending, pendingTotal, activity } = live;
   const { traffic, assetCounts, llmProfiles, usageStats } = system;
   const { total: taskTotal, byStatus: tasksByStatus, recent: sortedTasks } = tasks;
   const { tab: tokenTab, days: tokenDays } = tokenView;
@@ -312,7 +312,7 @@ export default function DashboardPage() {
           api.recentFindings(company),
           api.findingStats(company),
           api.stats(undefined, "status"),
-          api.interceptPending(),
+          api.interceptPendingPage({ limit: 3 }),
           api.activity(undefined, { limit: 30, latest: true }),
         ]);
         if (!alive) return;
@@ -320,7 +320,10 @@ export default function DashboardPage() {
         if (findings.status === "fulfilled") patch.findings = findings.value;
         if (findingStats.status === "fulfilled") patch.findingStats = findingStats.value;
         if (stats.status === "fulfilled") patch.stats = stats.value;
-        if (pending.status === "fulfilled") patch.pending = pending.value;
+        if (pending.status === "fulfilled") {
+          patch.pending = pending.value.pending;
+          patch.pendingTotal = pending.value.total;
+        }
         if (activity.status === "fulfilled") patch.activity = activity.value.items;
         dispatch({ type: "livePatched", patch });
       } catch {
@@ -340,15 +343,13 @@ export default function DashboardPage() {
   // Settings change rarely; keep them off the 5s hot path.
   React.useEffect(() => {
     let alive = true;
-    const load = () => {
-      api
-        .settings()
-        .then((value) => {
-          if (alive) dispatch({ type: "livePatched", patch: { settings: value } });
-        })
-        .catch(() => {
-          /* keep the last known settings */
-        });
+    const load = async () => {
+      try {
+        const value = await api.settings();
+        if (alive) dispatch({ type: "livePatched", patch: { settings: value } });
+      } catch {
+        /* keep the last known settings */
+      }
     };
     void load();
     const stopPolling = setVisibleInterval(load, 60_000);
@@ -619,7 +620,7 @@ export default function DashboardPage() {
 
   // system
   const activeProfile = llmProfiles.find((p) => p.is_default);
-  const pendingCount = pending.length;
+  const pendingCount = pendingTotal;
 
   // ── token stats from the llm_usage ledger ────────────────────────────────
   // llm_usage is the always-on metering ledger: exact per call, including

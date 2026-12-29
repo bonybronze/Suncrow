@@ -63,28 +63,43 @@ export default function PageMonitorsPage() {
   const [deleteTarget, setDeleteTarget] = React.useState<PageMonitor | null>(null);
   const [detail, setDetail] = React.useState<PageMonitor | null>(null);
   const pagination = useClientPagination(monitors, "");
+  const monitorSeq = React.useRef(0);
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    try {
-      const [cs, ms] = await Promise.all([api.companies(), api.pageMonitors()]);
-      setCompanies(cs ?? []);
-      setMonitors(ms.monitors ?? []);
-      if (!companyID && cs?.length) setCompanyID(String(cs[0].id));
-    } catch (err) {
-      toast.error(t("Failed to load page monitors: {error}", { error: (err as Error).message }));
-    } finally {
-      setLoading(false);
+  const loadCompanies = React.useCallback(async () => {
+    const nextCompanies = (await api.companies()) ?? [];
+    setCompanies(nextCompanies);
+    if (nextCompanies.length) {
+      setCompanyID((current) => current || String(nextCompanies[0].id));
     }
-  }, [companyID]);
+  }, []);
+
+  const loadMonitors = React.useCallback(async (quiet = true) => {
+    const seq = ++monitorSeq.current;
+    try {
+      const ms = await api.pageMonitors();
+      if (seq === monitorSeq.current) setMonitors(ms.monitors ?? []);
+    } catch (err) {
+      if (!quiet && seq === monitorSeq.current) {
+        toast.error(t("Failed to load page monitors: {error}", { error: (err as Error).message }));
+      }
+      // Keep the last snapshot; the next visible poll retries.
+    }
+  }, []);
+
+  const loadAll = React.useCallback(async () => {
+    setLoading(true);
+    const [companiesResult] = await Promise.allSettled([loadCompanies(), loadMonitors(false)]);
+    if (companiesResult.status === "rejected") {
+      const error = companiesResult.reason as Error;
+      toast.error(t("Failed to load page monitors: {error}", { error: error.message }));
+    }
+    setLoading(false);
+  }, [loadCompanies, loadMonitors]);
 
   React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  React.useEffect(() => {
-    return setVisibleInterval(() => load(), 15000);
-  }, [load]);
+    void loadAll();
+    return setVisibleInterval(loadMonitors, 15000);
+  }, [loadAll, loadMonitors]);
 
   const create = async () => {
     if (!companyID || !urlInput.trim()) {
@@ -102,7 +117,7 @@ export default function PageMonitorsPage() {
       toast.success(t("Page monitor created"));
       setCreateOpen(false);
       setURLInput("");
-      await load();
+      await loadMonitors(false);
     } catch (err) {
       toast.error(t("Failed to create page monitor: {error}", { error: (err as Error).message }));
     } finally {
@@ -126,7 +141,7 @@ export default function PageMonitorsPage() {
       });
       toast.success(t("Page monitor updated"));
       setEditTarget(null);
-      await load();
+      await loadMonitors(false);
     } catch (err) {
       toast.error(t("Failed to update page monitor: {error}", { error: (err as Error).message }));
     } finally {
@@ -140,7 +155,7 @@ export default function PageMonitorsPage() {
       await api.pageDeleteMonitor(deleteTarget.id);
       toast.success(t("Page monitor deleted"));
       setDeleteTarget(null);
-      await load();
+      await loadMonitors(false);
     } catch (err) {
       toast.error(t("Failed to delete page monitor: {error}", { error: (err as Error).message }));
     }
@@ -176,7 +191,7 @@ export default function PageMonitorsPage() {
         tabs={<ScanResourcesTabs active="page-monitors" />}
         actions={
           <div className="flex items-center gap-2">
-            <RefreshButton onClick={() => void load()} />
+            <RefreshButton onClick={() => void loadAll()} />
             <Button size="sm" onClick={() => setCreateOpen(true)}>
               <PlusIcon className="size-4" />
               {t("New monitor")}

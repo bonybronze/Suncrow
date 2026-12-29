@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
 	"sort"
 )
@@ -19,7 +20,11 @@ type taskArchiveAggregate struct {
 }
 
 func (d *DB) archivedTaskAggregates() ([]taskArchiveAggregate, error) {
-	rawItems, err := d.ArchivedAggregateStats()
+	return d.archivedTaskAggregatesCtx(context.Background())
+}
+
+func (d *DB) archivedTaskAggregatesCtx(ctx context.Context) ([]taskArchiveAggregate, error) {
+	rawItems, err := d.ArchivedAggregateStatsCtx(ctx)
 	if err != nil {
 		return nil, err
 	}

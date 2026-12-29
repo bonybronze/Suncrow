@@ -317,8 +317,8 @@ function ProxyPendingBadge() {
     let live = true;
     async function poll() {
       try {
-        const summary = await api.proxySummary();
-        if (live) setCount(summary.nodes.pending);
+        const pending = await api.proxyNodes({ status: "pending", limit: 1 });
+        if (live) setCount(pending.total);
       } catch {
         /* ignore */
       }

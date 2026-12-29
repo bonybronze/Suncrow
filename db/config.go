@@ -131,7 +131,12 @@ func scanProfile(sc interface{ Scan(...any) error }, into *string, p *LLMProfile
 }
 
 func (d *DB) ListProfiles() ([]*LLMProfile, error) {
-	rows, err := d.Query(`SELECT ` + profileCols + ` FROM llm_profiles ORDER BY id`)
+	return d.ListProfilesCtx(context.Background())
+}
+
+// ListProfilesCtx is ListProfiles with request cancellation.
+func (d *DB) ListProfilesCtx(ctx context.Context) ([]*LLMProfile, error) {
+	rows, err := d.QueryContext(ctx, `SELECT `+profileCols+` FROM llm_profiles ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

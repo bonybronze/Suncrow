@@ -90,7 +90,7 @@ func (s *Server) bridgeTasks(ctx context.Context, req chatbridge.Request) string
 	if len(list) == 0 {
 		return "There are no tasks yet. Create one in Suncrow."
 	}
-	metrics, err := s.m.PG().TaskListMetricsAll()
+	metrics, err := s.m.PG().TaskListMetricsAllCtx(ctx)
 	if err != nil {
 		log.Printf("%s task list metrics: %v", chatBridgeLogTag(req.Kind), err)
 	}
@@ -140,7 +140,7 @@ func (s *Server) bridgeTask(ctx context.Context, req chatbridge.Request) string 
 func (s *Server) bridgeTaskSummary(ctx context.Context, req chatbridge.Request, t *Task, heading string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s #%s: %s\nStatus: %s", heading, t.ID, s.bridgeTaskTitle(t, s.bridgeShareText(ctx, req.Kind)), s.resolvedTaskStatus(t))
-	if m, err := s.m.PG().TaskListMetrics(t.ExpID); err == nil {
+	if m, err := s.m.PG().TaskListMetricsCtx(ctx, t.ExpID); err == nil {
 		if m.Goals.Total > 0 {
 			fmt.Fprintf(&b, " · goals %d/%d met", m.Goals.Met, m.Goals.Total)
 		}
@@ -198,7 +198,7 @@ func (s *Server) bridgeFindings(ctx context.Context, req chatbridge.Request) str
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Findings of task #%s", t.ID)
-	if m, err := s.m.PG().TaskListMetrics(t.ExpID); err == nil {
+	if m, err := s.m.PG().TaskListMetricsCtx(ctx, t.ExpID); err == nil {
 		b.WriteString(": " + bridgeSeverityLine(m.Findings, false))
 	}
 	if len(list) == 0 {

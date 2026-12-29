@@ -1096,6 +1096,45 @@ docker compose exec -T postgres psql -U suncrow -d suncrow -P pager=off
 
 **A.9 阶段结论**：本轮新增的主要收益是去掉工具组装与首页状态轮询的隐式数据库读，补齐资产列表/导出/计数链路的取消传播，合并缓存并发穿透，并把沙箱、代理节点安装弹窗与扫描详情等前端重复/永久轮询收敛为单次或终态停止。Go 定向回归与前端构建均通过；无数据库 schema 变更，部署后即可生效。
 
+### A.10 落地后持续 review（第 107–136 轮，2026-12-29）
+
+本段继续检查热路径读取的取消传播、批量查询语义、前端轮询竞态与验证环境隔离；所有结论均以当前代码和 Kali 临时 worktree / 临时 PostgreSQL 测试库核实，未触碰部署库。
+
+| 轮次 | 关注面 | 结论 / 新发现 | 落点 |
+| ---: | --- | --- | --- |
+| 107 | 审批 / 拦截规则查询取消 | 为 `ListInterceptRules / ListPendingIntercepts / ListAllIntercepts / ListTaskIntercepts` 及分页版本补齐 context 包装，HTTP handler 传入 `r.Context()`；逐项检查 `rows.Close / rows.Err`，旧无 ctx 方法保留为兼容包装 | `db/intercept.go`、`server/intercept.go` |
+| 108 | `/api/intercept/pending` 过滤契约 | 支持 `task_id` 与 `limit`（1–200，越界 400），带 limit 时返回匹配过滤条件的 `total`；空 task / 无 limit 保持原行为；新增服务端契约测试覆盖任务过滤、分页总数、非法 limit 与 count_only 过滤 | `server/intercept.go`、`server/dashboard_poll_contract_test.go` |
+| 109 | 首页审批载荷收敛 | 首页由全量 `interceptPending()` 改为 `limit=3` 的轻量请求，并用服务端 `total` 显示完整待处理数量；reducer 补 `pendingTotal` 默认值与测试，修正旧测试 action 名 `liveLoaded / opsLoaded` 漂移 | `web/src/app/(main)/overview/page.tsx`、`dashboard-page.reducer.ts`、`dashboard-page.reducer.test.mjs` |
+| 110 | 侧栏代理待处理角标 | 不再每次调用聚合全量节点的 `proxySummary()`，改为 `proxyNodes({status:'pending', limit:1})`；核对 `ProxyNodeStore.Count` 复用同一 filter（含 status），确认 `total` 是 pending 总数而非返回页大小 | `web/src/app/(main)/_components/sidebar/nav-main.tsx`、`db/proxy_nodes.go` |
+| 111 | 公司列表 scope 批量读取 | `ListCompaniesCtx` 用一次 `company_scope WHERE company_id = ANY(...)` 替换逐企业 `GetScope`；核对 `ORDER BY company_id, id` 与旧排序一致，空列表提前返回，并显式关闭主游标后再发后续查询 | `db/companies.go`、`server/assets.go` |
+| 112 | 公司 logo 批量读取 | 用固定查询批量解析 uploaded / auto favicon / 已批准域名 fallback；逐项对照 `AutoCompanyLogoURL` 的优先级（root_domain、favicon 优先、id 次序、scope 兜底）与 `applyCompanyLogo` 的 source 语义，保持兼容 | `db/company_logos.go`、`db/company_list_context_test.go` |
+| 113 | Proxy Coverage 批量聚合 | 将逐企业 `ProbeScope / coverageNodes / coverageReachability` 改为一次授权快照、一次 company_scope、一次在线 tunnel 节点、一次 24h reachability 批量读取；核对多授权去重、空 scope 跳过、授权上限交集与 overreach 语义 | `db/proxy_reachability.go`、`db/proxy_coverage_batch_test.go` |
+| 114 | Coverage 最新探测记录 | 同一节点多条 reachability 不再首条命中后跳过后续更新；排序固定为 `last_verified_at DESC, port ASC`，`ProbePort / LastVerifiedAt` 取最新探测；修正测试 SQL `$2` 同时推断 text 与 cidr 的 `42P08`，新增 8443 最新端口回归 | `db/proxy_reachability.go`、`db/proxy_coverage_batch_test.go` |
+| 115 | 批量读取连接占用 | 发现 `Coverage` 的授权游标只用 `defer Close`，在后续批量查询期间继续占用连接；改为扫描结束后先 `Rows.Err + Close` 再发下一查询，错误路径仍由 defer 兜底 | `db/proxy_reachability.go` |
+| 116 | 页面监控轮询拆分 | 首载 / 手动刷新调用 `loadAll`（公司 + 监控），15 秒可见性轮询只刷新监控列表；增加 `monitorSeq` 丢弃旧响应，`quiet` 轮询失败保留快照、不反复 toast；创建/修改/删除后走非静默刷新 | `web/src/app/(main)/scan/page-monitors/page.tsx` |
+| 117 | 扫描作业列表 / 详情竞态 | 两处 `load` 增加请求序号保护：筛选、分页、基线或观测页切换时旧响应不得覆盖新状态；`loading` 仅由最新请求收尾，错误 toast 也不被旧请求触发 | `web/src/app/(main)/scan/jobs/page.tsx`、`scan/jobs/detail/page.tsx` |
+| 118 | 扫描计划列表竞态 | 计划列表与内置维护计划改为 `Promise.allSettled` 并发读取；`loadSeq` 防旧响应覆盖，15 秒轮询传 `quiet` 避免后台错误刷屏，旧控制面缺少维护计划接口时不阻塞主列表 | `web/src/app/(main)/scan/schedules/page.tsx` |
+| 119 | 任务归档列表竞态 | `TaskArchivesPanel` 增加 `loadSeq`，分页 / 搜索 / 状态筛选切换时旧响应不覆盖；恢复进度检查只在最新请求内应用，保留已选集合只收敛到当前可见项 | `web/src/app/(main)/function/tasks/page.tsx` |
+| 120 | 任务列表轮询叠发与浮空 Promise | 任务列表 `load` 改为 async 并返回 Promise 给 `setVisibleInterval`，慢请求期间不叠加下一轮；所有事件刷新点显式 `void load()` 标明不等待，修复 Biome 报出的 10 处 `noFloatingPromises` | `web/src/app/(main)/function/tasks/page.tsx` |
+| 121 | 首页 settings 轮询 | settings 读取改为 async 返回 Promise，避免慢请求时 60 秒轮询在上一请求未结束时重入；保留 `alive` 卸载保护和失败时沿用旧 settings | `web/src/app/(main)/overview/page.tsx` |
+| 122 | LLM 用量 / 预算取消传播 | 增加 `TaskLLMSpendCtx`、`UsageByProfileDaysCtx`、`UsageByModelCtx`、`UsageByTaskCtx`、`UsageDailyCtx`、`llmProfilePricesCtx`、`applyCostCtx / applyDailyCostCtx`，归档聚合走 `ArchivedAggregateStatsCtx`；任务预算配置批量读取两项设置；对应 HTTP handler 传 `r.Context()` | `db/llm_usage.go`、`db/config.go`、`db/task_budget.go`、`db/task_archives_restore.go`、`db/task_archive_aggregate_stats.go`、`server/commands.go`、`server/llm_settings.go`、`server/task_budget.go` |
+| 123 | LLM pool / 规则回归编译修复 | `ListProfilesCtx` 接入 profile 列表与 pool status；`llmPoolStatus` 增加 context 参数并更新全部 HTTP 调用点；修正 `checkRuleRegressionChange` 引用不存在的 `r.Context()` 编译错误，改为显式传入 handler context | `server/llmpool.go`、`server/server_mgmt.go`、`server/intercept.go` |
+| 124 | 页面监控 / 扫描计划读取取消 | `ListPageMonitorsCtx`、`ListScanSchedulesCtx`、`ListScanMaintenanceSchedulesCtx` 增加取消传播；列表接口全部改走 Ctx 版本，旧方法保留兼容 | `db/page_monitors.go`、`db/scan_schedules.go`、`db/scan_maintenance.go`、`server/page_monitors_api.go`、`server/scan_schedules_api.go`、`server/scan_maintenance_api.go` |
+| 125 | 聊天 / MCP / 回归样本读取取消 | `mcpListCompanies(ctx,...)`、`operatorIngestCompanies(r)`、`ingestCompaniesForActor(ctx,...)` 与 `regressionRuleExists(ctx,...)` 改走 `ListCompaniesCtx / ListInterceptRulesCtx`；检查跨文件签名调用点并更新所有调用方 | `server/mcp_server.go`、`server/conversations.go`、`server/mention_outbox.go`、`server/intercept_regressions.go` |
+| 126 | 任务 / 流量 / 聊天桥剩余无 ctx 读取 | 补齐 `TaskListMetricsAllCtx` 与 `TaskArchiveBlockersCtx`；任务列表 duration 排序、非分页列表与归档阻塞查询改传 `r.Context()`；流量页 5 秒轮询的企业 host 读取改 `companyHosts(ctx, id)`；聊天桥 task metrics 使用 ctx 版本 | `db/exploration.go`、`db/task_archives.go`、`server/server.go`、`server/assets.go`、`server/chatbridge_commands.go` |
+| 127 | `count_only` 与 `task_id` 一致性 | 发现 `count_only=1&task_id=` 仍忽略任务过滤而返回全局计数；统一为 `CountPendingInterceptsFilteredCtx(ctx, taskID)`，并在契约测试中断言指定任务计数为 2、不存在任务为 0 | `server/intercept.go`、`server/dashboard_poll_contract_test.go` |
+| 128 | 取消 / 错误语义复核 | 逐个核对新增 Ctx 包装：旧无 ctx 方法仍用 `context.Background()` 兼容；取消错误透传而非吞掉；`TaskBudgetConfigForCtx` 设置读取错误显式返回 500；`llmPriceCurrencyCtx` 读取失败仍回退默认币种，行为边界与现状一致 | `db/*_context.go`、`server/*.go` |
+| 129 | 前端静态错误检查 | `biome check --diagnostic-level=error` 初报 11 个 error（10 个任务页浮空 Promise、1 个 `api.ts` 格式问题）；逐项修复后改动文件 error 为 0，未批量改既有 warning / info（`useSortedClasses`、`noNestedTernary` 等） | 改动前端文件 |
+| 130 | 前端类型与单测 | `npx tsc --noEmit` 通过；`npm run test:polling` 11/11、`npm run test:reducers` 170/170 通过（含修复后的 dashboard reducer 断言） | 前端全量 |
+| 131 | Go 格式化与静态检查 | Kali 临时 worktree `gofmt` 后 `go build ./...` 与 `go vet ./db ./server` 通过；新增 `context` import 后无编译遗漏 | 全仓库 Go |
+| 132 | 真实 PostgreSQL 定向回归 | 清理历史状态不一致的临时测试库 `suncrow_db / suncrow_server` 后重建并复跑：企业批量 scope/logo、覆盖批量与最新端口、page monitor / scan schedule / intercept / hot read 取消全部通过；部署库 `suncrow` 未触碰 | `db`、`server` 临时测试库 |
+| 133 | 关联回归与扩展覆盖 | `TestCompanyLogoOverridesAndAutoFallback`、`TestTaskListMetrics*`、`TestTaskArchiveBlockersIgnoreQueuedDependents`、`TestTaskInterceptPendingSummary`、`TestTaskListPaginationAndSummary`、`TestListTasksFiltersByCompany`、`TestScanScheduleAPI`、`TestGetTrafficMasksGlobalProxy` 全通过 | `db`、`server` |
+| 134 | 前端生产构建 | `NEXT_EXPORT=1 npx next build` 通过，63 个静态页面生成成功；未新增 API 路由、未改导出协议 | `web` |
+| 135 | 边界与后续项 | 本轮未改数据库 schema、未新增索引、未创建预算目标；确认 `ListAllByKind`、低频 MCP 按 id 查询与导出 worker 1 秒状态读仍为可接受的后续可选优化，不阻塞本轮上线 | 全仓库 |
+| 136 | 提交前总检 | `git diff --check` 无空白错误；仅显式提交本轮相关文件，排除既有未跟踪导出/修复临时文件与无关文档；验证命令、测试库重建和临时 worktree 清理完成后进入提交与 Kali 同步部署 | 全仓库 |
+
+**A.10 阶段结论**：本批以“消除热读 N+1、补齐请求取消、消除轮询竞态与真实回归验证”为主，覆盖企业列表 / 公司 logo、Proxy Coverage、审批待办、页面监控、扫描计划与作业、LLM 用量、任务列表/归档、流量企业过滤及对应前端轮询。前端静态错误清零、单测与生产构建通过，Go 构建 / vet 与真实 PostgreSQL 定向回归通过；无 schema 变更，部署后即可生效。
+
 ## 附录 B：ARTEX 上游近期更新评审（2026-12-26，保留）
 
 范围：`upstream/main` `5bac165c`，相对本地上次缓存 `9c5069c6`（12-17）共 429 个提交，其中 80 个功能提交。按 `docs/UPSTREAM.md`：不 merge，人工适配，提交信息记录上游 commit。以下只列对 Suncrow 有实际价值或容易被误判的。

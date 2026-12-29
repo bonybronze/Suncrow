@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"sort"
 	"strconv"
@@ -43,10 +44,15 @@ func (d *DB) EnsureLLMUsageTable() error {
 // input_tokens already includes them. Every status counts, because a failed call
 // is metered too.
 func (d *DB) TaskLLMSpend(taskID string) (tokens, turns int64, err error) {
+	return d.TaskLLMSpendCtx(context.Background(), taskID)
+}
+
+// TaskLLMSpendCtx is TaskLLMSpend with request cancellation.
+func (d *DB) TaskLLMSpendCtx(ctx context.Context, taskID string) (tokens, turns int64, err error) {
 	if d == nil || taskID == "" {
 		return 0, 0, nil
 	}
-	err = d.QueryRow(`SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
+	err = d.QueryRowContext(ctx, `SELECT COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
 FROM llm_usage
 WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
 	return tokens, turns, err
@@ -140,13 +146,18 @@ func (d *DB) UsageByProfile() ([]ProfileUsage, error) {
 // the all-time view; period views stay internally consistent with model/task
 // rankings.
 func (d *DB) UsageByProfileDays(days int) ([]ProfileUsage, error) {
+	return d.UsageByProfileDaysCtx(context.Background(), days)
+}
+
+// UsageByProfileDaysCtx is UsageByProfileDays with request cancellation.
+func (d *DB) UsageByProfileDaysCtx(ctx context.Context, days int) ([]ProfileUsage, error) {
 	where := ""
 	var args []any
 	if days > 0 {
 		where = " WHERE ts >= now() - ($1 * interval '1 day')"
 		args = append(args, days)
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT COALESCE(profile_name,'') AS profile_name, COUNT(*) AS calls,
        COUNT(DISTINCT task_id) AS tasks,
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
@@ -175,7 +186,7 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`, args...)
 		byName[current.ProfileName] = current
 	}
 	if days <= 0 {
-		archived, err := d.archivedTaskAggregates()
+		archived, err := d.archivedTaskAggregatesCtx(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -197,7 +208,7 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`, args...)
 	for _, current := range byName {
 		out = append(out, current)
 	}
-	if err := d.applyCost(out); err != nil {
+	if err := d.applyCostCtx(ctx, out); err != nil {
 		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -229,10 +240,15 @@ type ProfileDayUsage struct {
 // UsageDaily returns per-(profile, day) token buckets for the past `days` days
 // (default 365 when days<=0), so the dashboard can slice by profile + range.
 func (d *DB) UsageDaily(days int) ([]ProfileDayUsage, error) {
+	return d.UsageDailyCtx(context.Background(), days)
+}
+
+// UsageDailyCtx is UsageDaily with request cancellation.
+func (d *DB) UsageDailyCtx(ctx context.Context, days int) ([]ProfileDayUsage, error) {
 	if days <= 0 {
 		days = 365
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT COALESCE(profile_name,'') AS profile_name,
        to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
        COUNT(*), COUNT(DISTINCT task_id),
@@ -258,7 +274,7 @@ ORDER BY day`, days)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	archived, err := d.archivedTaskAggregates()
+	archived, err := d.archivedTaskAggregatesCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +311,7 @@ ORDER BY day`, days)
 		}
 		return out[i].ProfileName < out[j].ProfileName
 	})
-	if err := d.applyDailyCost(out); err != nil {
+	if err := d.applyDailyCostCtx(ctx, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -317,13 +333,22 @@ type ModelUsage struct {
 // first grouping each model by profile, then applying that profile's prices and
 // re-aggregating, because a model name can be served by more than one profile.
 func (d *DB) UsageByModel(days int) ([]ModelUsage, error) {
+	return d.UsageByModelCtx(context.Background(), days)
+}
+
+// UsageByModelCtx is UsageByModel with request cancellation.
+func (d *DB) UsageByModelCtx(ctx context.Context, days int) ([]ModelUsage, error) {
 	where := ""
 	var args []any
 	if days > 0 {
 		where = " AND ts >= now() - ($1 * interval '1 day')"
 		args = append(args, days)
 	}
-	rows, err := d.Query(`
+	prices, err := d.llmProfilePricesCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.QueryContext(ctx, `
 SELECT COALESCE(NULLIF(model,''),'(unknown)') AS model, COALESCE(profile_name,'') AS profile_name,
        COUNT(*), COUNT(DISTINCT task_id),
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
@@ -334,10 +359,6 @@ GROUP BY model, profile_name`, args...)
 		return nil, err
 	}
 	defer rows.Close()
-	prices, err := d.llmProfilePrices()
-	if err != nil {
-		return nil, err
-	}
 	type bucket struct {
 		usage  ModelUsage
 		cost   float64
@@ -403,6 +424,11 @@ type TaskUsage struct {
 // UsageByTask returns the most expensive tasks (by tokens) in the window. Calls
 // without a task id are folded into the "(untracked)" bucket.
 func (d *DB) UsageByTask(days, limit int) ([]TaskUsage, error) {
+	return d.UsageByTaskCtx(context.Background(), days, limit)
+}
+
+// UsageByTaskCtx is UsageByTask with request cancellation.
+func (d *DB) UsageByTaskCtx(ctx context.Context, days, limit int) ([]TaskUsage, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -415,7 +441,11 @@ func (d *DB) UsageByTask(days, limit int) ([]TaskUsage, error) {
 		where = " AND u.ts >= now() - ($1 * interval '1 day')"
 		args = append(args, days)
 	}
-	rows, err := d.Query(`
+	prices, err := d.llmProfilePricesCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.QueryContext(ctx, `
 SELECT COALESCE(NULLIF(u.task_id,''),'(untracked)') AS task_id,
        COALESCE((SELECT t.name FROM tasks t WHERE t.id::text = NULLIF(u.task_id,'') LIMIT 1),'') AS task_name,
        COALESCE(u.profile_name,'') AS profile_name,
@@ -427,10 +457,6 @@ GROUP BY task_id, task_name, profile_name`, args...)
 		return nil, err
 	}
 	defer rows.Close()
-	prices, err := d.llmProfilePrices()
-	if err != nil {
-		return nil, err
-	}
 	type bucket struct {
 		usage  TaskUsage
 		cost   float64
@@ -580,7 +606,11 @@ func (p llmProfilePrices) cost(input, output, cacheRead, cacheWrite int) float64
 // the name, not the id; duplicate names are a configuration error the operator
 // sees as a weird number, not a crash.
 func (d *DB) llmProfilePrices() (map[string]llmProfilePrices, error) {
-	rows, err := d.Query(`SELECT name, COALESCE(price_input_per_m,0), COALESCE(price_output_per_m,0),
+	return d.llmProfilePricesCtx(context.Background())
+}
+
+func (d *DB) llmProfilePricesCtx(ctx context.Context) (map[string]llmProfilePrices, error) {
+	rows, err := d.QueryContext(ctx, `SELECT name, COALESCE(price_input_per_m,0), COALESCE(price_output_per_m,0),
 COALESCE(price_cache_read_per_m,0), COALESCE(price_cache_write_per_m,0) FROM llm_profiles`)
 	if err != nil {
 		return nil, err
@@ -604,7 +634,11 @@ COALESCE(price_cache_read_per_m,0), COALESCE(price_cache_write_per_m,0) FROM llm
 
 // applyCost fills Cost on profile buckets.
 func (d *DB) applyCost(out []ProfileUsage) error {
-	prices, err := d.llmProfilePrices()
+	return d.applyCostCtx(context.Background(), out)
+}
+
+func (d *DB) applyCostCtx(ctx context.Context, out []ProfileUsage) error {
+	prices, err := d.llmProfilePricesCtx(ctx)
 	if err != nil {
 		return err
 	}
@@ -621,7 +655,11 @@ func (d *DB) applyCost(out []ProfileUsage) error {
 
 // applyDailyCost fills Cost on profile-day buckets.
 func (d *DB) applyDailyCost(out []ProfileDayUsage) error {
-	prices, err := d.llmProfilePrices()
+	return d.applyDailyCostCtx(context.Background(), out)
+}
+
+func (d *DB) applyDailyCostCtx(ctx context.Context, out []ProfileDayUsage) error {
+	prices, err := d.llmProfilePricesCtx(ctx)
 	if err != nil {
 		return err
 	}

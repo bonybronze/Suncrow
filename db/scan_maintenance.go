@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -55,7 +56,13 @@ func scanMaintenanceSchedule(sc interface{ Scan(...any) error }) (*scan.Maintena
 // ListScanMaintenanceSchedules returns the built-in maintenance workflows in
 // display order.
 func (s *ScanStore) ListScanMaintenanceSchedules() ([]scan.MaintenanceSchedule, error) {
-	rows, err := s.db.Query(`SELECT ` + scanMaintenanceCols + `
+	return s.ListScanMaintenanceSchedulesCtx(context.Background())
+}
+
+// ListScanMaintenanceSchedulesCtx is ListScanMaintenanceSchedules with
+// request cancellation.
+func (s *ScanStore) ListScanMaintenanceSchedulesCtx(ctx context.Context) ([]scan.MaintenanceSchedule, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+scanMaintenanceCols+`
 FROM scan_maintenance_schedules
 ORDER BY CASE key WHEN 'auto-screenshot' THEN 1 WHEN 'asset-refresh' THEN 2 ELSE 99 END, key`)
 	if err != nil {

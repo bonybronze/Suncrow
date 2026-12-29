@@ -226,29 +226,33 @@ export default function ScanSchedulesPage() {
   const [bulkBusy, setBulkBusy] = React.useState(false);
   const [deleteTargets, setDeleteTargets] = React.useState<ScanSchedule[]>([]);
   const [deleteBusy, setDeleteBusy] = React.useState(false);
+  const loadSeq = React.useRef(0);
 
-  const load = React.useCallback(async () => {
-    try {
-      const r = await api.scanSchedules();
-      setSchedules(r.schedules ?? []);
-    } catch (err) {
-      toast.error(t("Failed to load scan schedules: {error}", { error: (err as Error).message }));
-    } finally {
-      setLoading(false);
+  const load = React.useCallback(async (quiet = false) => {
+    const seq = ++loadSeq.current;
+    const [schedulesResult, maintenanceResult] = await Promise.allSettled([
+      api.scanSchedules(),
+      api.scanMaintenanceSchedules(),
+    ]);
+    if (seq !== loadSeq.current) return;
+    if (schedulesResult.status === "fulfilled") {
+      setSchedules(schedulesResult.value.schedules ?? []);
+    } else if (!quiet) {
+      const error = schedulesResult.reason as Error;
+      toast.error(t("Failed to load scan schedules: {error}", { error: error.message }));
     }
-    try {
-      const m = await api.scanMaintenanceSchedules();
-      setMaintenance(m.schedules ?? []);
-    } catch {
+    if (maintenanceResult.status === "fulfilled") {
       // Older control planes may not expose built-in maintenance schedules.
+      setMaintenance(maintenanceResult.value.schedules ?? []);
     }
+    setLoading(false);
   }, []);
 
   React.useEffect(() => {
     setLoading(true);
     void load();
   }, [load]);
-  React.useEffect(() => setVisibleInterval(load, 15000), [load]);
+  React.useEffect(() => setVisibleInterval(() => load(true), 15000), [load]);
 
   React.useEffect(() => {
     setSelected((current) => {

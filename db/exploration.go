@@ -2032,7 +2032,12 @@ func scanTaskListMetrics(row interface{ Scan(...any) error }) (int64, TaskListMe
 
 // TaskListMetricsAll returns list aggregates for every live task in one query.
 func (d *DB) TaskListMetricsAll() (map[int64]TaskListMetrics, error) {
-	rows, err := d.Query(taskListMetricsQuery)
+	return d.TaskListMetricsAllCtx(context.Background())
+}
+
+// TaskListMetricsAllCtx is TaskListMetricsAll with request cancellation.
+func (d *DB) TaskListMetricsAllCtx(ctx context.Context) (map[int64]TaskListMetrics, error) {
+	rows, err := d.QueryContext(ctx, taskListMetricsQuery)
 	if err != nil {
 		return nil, err
 	}

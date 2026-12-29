@@ -133,7 +133,7 @@ func (s *Server) interceptListRules(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	rules, err := pg.ListInterceptRules()
+	rules, err := pg.ListInterceptRulesCtx(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -191,7 +191,7 @@ func (s *Server) interceptPosture(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	rules, err := pg.ListInterceptRules()
+	rules, err := pg.ListInterceptRulesCtx(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -361,7 +361,7 @@ func (s *Server) interceptUpdateRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := s.checkRuleRegressionChange(pg, id, req); err != nil {
+	if err := s.checkRuleRegressionChange(r.Context(), pg, id, req); err != nil {
 		if errors.Is(err, errRuleRegressionFailed) {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"error": "candidate pattern fails guardrail regression samples; rule was not changed",
@@ -420,7 +420,7 @@ func (s *Server) interceptPreviewRule(w http.ResponseWriter, r *http.Request) {
 	if req.Days > 90 {
 		req.Days = 90
 	}
-	rules, err := pg.ListInterceptRules()
+	rules, err := pg.ListInterceptRulesCtx(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -507,8 +507,8 @@ var errRuleRegressionFailed = errors.New("regression samples failed")
 // checkRuleRegressionChange blocks a pattern/match-type change that breaks a
 // saved danger baseline or should-block sample. Only previewed, deterministic
 // rule patterns are evaluated; stateful api_docs rules are skipped.
-func (s *Server) checkRuleRegressionChange(pg *db.DB, id int64, req interceptRuleReq) error {
-	rules, err := pg.ListInterceptRules()
+func (s *Server) checkRuleRegressionChange(ctx context.Context, pg *db.DB, id int64, req interceptRuleReq) error {
+	rules, err := pg.ListInterceptRulesCtx(ctx)
 	if err != nil {
 		return err
 	}
@@ -722,8 +722,10 @@ func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	if r.URL.Query().Get("count_only") == "1" {
-		n, err := pg.CountPendingInterceptsCtx(r.Context())
+	q := r.URL.Query()
+	taskID := strings.TrimSpace(q.Get("task_id"))
+	if q.Get("count_only") == "1" {
+		n, err := pg.CountPendingInterceptsFilteredCtx(r.Context(), taskID)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -731,12 +733,29 @@ func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"count": n})
 		return
 	}
-	pending, err := pg.ListPendingIntercepts()
+	limit := 0
+	if raw := q.Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 200 {
+			writeErr(w, 400, "limit must be between 1 and 200")
+			return
+		}
+		limit = parsed
+	}
+	pending, err := pg.ListPendingInterceptsFilteredCtx(r.Context(), taskID, limit)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	rules, err := pg.ListInterceptRules()
+	total := len(pending)
+	if limit > 0 {
+		total, err = pg.CountPendingInterceptsFilteredCtx(r.Context(), taskID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	rules, err := pg.ListInterceptRulesCtx(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -755,7 +774,7 @@ func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, pendingDTO(p, rule))
 	}
-	writeJSON(w, 200, map[string]any{"pending": out})
+	writeJSON(w, 200, map[string]any{"pending": out, "total": total})
 }
 
 func (s *Server) interceptGetOne(w http.ResponseWriter, r *http.Request) {
@@ -805,7 +824,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if q.Get("page") == "" && q.Get("size") == "" && filter == (db.InterceptApprovalFilter{}) {
-		items, err := pg.ListTaskIntercepts(taskID)
+		items, err := pg.ListTaskInterceptsCtx(r.Context(), taskID)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -817,7 +836,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	page, size := interceptPageParams(q)
-	items, total, err := pg.ListTaskInterceptsPage(taskID, page, size, filter)
+	items, total, err := pg.ListTaskInterceptsPageCtx(r.Context(), taskID, page, size, filter)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -840,7 +859,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if q.Get("page") == "" && q.Get("size") == "" && filter == (db.InterceptApprovalFilter{}) {
-		items, err := pg.ListAllIntercepts(200)
+		items, err := pg.ListAllInterceptsCtx(r.Context(), 200)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -852,7 +871,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, size := interceptPageParams(q)
-	items, total, err := pg.ListAllInterceptsPage(page, size, filter)
+	items, total, err := pg.ListAllInterceptsPageCtx(r.Context(), page, size, filter)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -1264,7 +1283,7 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	rules, err := pg.ListInterceptRules()
+	rules, err := pg.ListInterceptRulesCtx(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

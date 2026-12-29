@@ -76,7 +76,12 @@ func scanInterceptRule(row interface{ Scan(...any) error }) (InterceptRule, erro
 
 // ListInterceptRules returns all rules ordered by priority DESC then id.
 func (d *DB) ListInterceptRules() ([]InterceptRule, error) {
-	rows, err := d.Query(`SELECT ` + interceptRuleCols + ` FROM intercept_rules ORDER BY priority DESC, id`)
+	return d.ListInterceptRulesCtx(context.Background())
+}
+
+// ListInterceptRulesCtx is ListInterceptRules with cancellation.
+func (d *DB) ListInterceptRulesCtx(ctx context.Context) ([]InterceptRule, error) {
+	rows, err := d.QueryContext(ctx, `SELECT `+interceptRuleCols+` FROM intercept_rules ORDER BY priority DESC, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +308,29 @@ func scanInterceptPending(s interface{ Scan(...any) error }, p *InterceptPending
 
 // ListPendingIntercepts returns all unresolved approval requests, newest first.
 func (d *DB) ListPendingIntercepts() ([]InterceptPending, error) {
-	rows, err := d.Query(`SELECT ` + interceptPendingCols + ` FROM intercept_pending WHERE status='pending' ORDER BY created_at DESC`)
+	return d.ListPendingInterceptsCtx(context.Background())
+}
+
+// ListPendingInterceptsCtx is ListPendingIntercepts with cancellation.
+func (d *DB) ListPendingInterceptsCtx(ctx context.Context) ([]InterceptPending, error) {
+	return d.ListPendingInterceptsFilteredCtx(ctx, "", 0)
+}
+
+// ListPendingInterceptsFilteredCtx returns unresolved approvals for one task
+// (or all tasks when taskID is empty), with an optional row limit.
+func (d *DB) ListPendingInterceptsFilteredCtx(ctx context.Context, taskID string, limit int) ([]InterceptPending, error) {
+	q := `SELECT ` + interceptPendingCols + ` FROM intercept_pending WHERE status='pending'`
+	args := []any{}
+	if taskID != "" {
+		args = append(args, taskID)
+		q += ` AND task_id=$1`
+	}
+	q += ` ORDER BY created_at DESC`
+	if limit > 0 {
+		args = append(args, limit)
+		q += ` LIMIT $` + fmt.Sprint(len(args))
+	}
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -327,8 +354,20 @@ func (d *DB) CountPendingIntercepts() (int, error) {
 
 // CountPendingInterceptsCtx is CountPendingIntercepts with cancellation.
 func (d *DB) CountPendingInterceptsCtx(ctx context.Context) (int, error) {
+	return d.CountPendingInterceptsFilteredCtx(ctx, "")
+}
+
+// CountPendingInterceptsFilteredCtx counts unresolved approvals, optionally
+// scoped to a single task.
+func (d *DB) CountPendingInterceptsFilteredCtx(ctx context.Context, taskID string) (int, error) {
 	var n int
-	err := d.QueryRowContext(ctx, `SELECT count(*) FROM intercept_pending WHERE status='pending'`).Scan(&n)
+	q := `SELECT count(*) FROM intercept_pending WHERE status='pending'`
+	args := []any{}
+	if taskID != "" {
+		q += ` AND task_id=$1`
+		args = append(args, taskID)
+	}
+	err := d.QueryRowContext(ctx, q, args...).Scan(&n)
 	return n, err
 }
 
@@ -426,7 +465,12 @@ func firstAudit(audits []*InterceptAudit) any {
 // ListAllIntercepts returns up to limit intercept_pending rows (newest first)
 // joined with conversation and rule info.
 func (d *DB) ListAllIntercepts(limit int) ([]InterceptApprovalRow, error) {
-	rows, err := d.Query(approvalRowSelect+` ORDER BY ip.created_at DESC LIMIT $1`, limit)
+	return d.ListAllInterceptsCtx(context.Background(), limit)
+}
+
+// ListAllInterceptsCtx is ListAllIntercepts with cancellation.
+func (d *DB) ListAllInterceptsCtx(ctx context.Context, limit int) ([]InterceptApprovalRow, error) {
+	rows, err := d.QueryContext(ctx, approvalRowSelect+` ORDER BY ip.created_at DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -452,12 +496,22 @@ type InterceptApprovalFilter struct {
 
 // ListAllInterceptsPage returns one 1-based page and the total matching count.
 func (d *DB) ListAllInterceptsPage(page, size int, filter InterceptApprovalFilter) ([]InterceptApprovalRow, int, error) {
-	return d.listInterceptsPage("", page, size, filter)
+	return d.ListAllInterceptsPageCtx(context.Background(), page, size, filter)
+}
+
+// ListAllInterceptsPageCtx is ListAllInterceptsPage with cancellation.
+func (d *DB) ListAllInterceptsPageCtx(ctx context.Context, page, size int, filter InterceptApprovalFilter) ([]InterceptApprovalRow, int, error) {
+	return d.listInterceptsPage(ctx, "", page, size, filter)
 }
 
 // ListTaskIntercepts returns all intercept_pending rows for a specific task (newest first).
 func (d *DB) ListTaskIntercepts(taskID string) ([]InterceptApprovalRow, error) {
-	rows, err := d.Query(approvalRowSelect+` WHERE ip.task_id=$1 ORDER BY ip.created_at DESC`, taskID)
+	return d.ListTaskInterceptsCtx(context.Background(), taskID)
+}
+
+// ListTaskInterceptsCtx is ListTaskIntercepts with cancellation.
+func (d *DB) ListTaskInterceptsCtx(ctx context.Context, taskID string) ([]InterceptApprovalRow, error) {
+	rows, err := d.QueryContext(ctx, approvalRowSelect+` WHERE ip.task_id=$1 ORDER BY ip.created_at DESC`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -475,10 +529,15 @@ func (d *DB) ListTaskIntercepts(taskID string) ([]InterceptApprovalRow, error) {
 
 // ListTaskInterceptsPage is the paginated variant of ListTaskIntercepts.
 func (d *DB) ListTaskInterceptsPage(taskID string, page, size int, filter InterceptApprovalFilter) ([]InterceptApprovalRow, int, error) {
-	return d.listInterceptsPage(taskID, page, size, filter)
+	return d.ListTaskInterceptsPageCtx(context.Background(), taskID, page, size, filter)
 }
 
-func (d *DB) listInterceptsPage(taskID string, page, size int, filter InterceptApprovalFilter) ([]InterceptApprovalRow, int, error) {
+// ListTaskInterceptsPageCtx is ListTaskInterceptsPage with cancellation.
+func (d *DB) ListTaskInterceptsPageCtx(ctx context.Context, taskID string, page, size int, filter InterceptApprovalFilter) ([]InterceptApprovalRow, int, error) {
+	return d.listInterceptsPage(ctx, taskID, page, size, filter)
+}
+
+func (d *DB) listInterceptsPage(ctx context.Context, taskID string, page, size int, filter InterceptApprovalFilter) ([]InterceptApprovalRow, int, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -510,7 +569,7 @@ func (d *DB) listInterceptsPage(taskID string, page, size int, filter InterceptA
 		where = " WHERE " + strings.Join(conditions, " AND ")
 	}
 	var total int
-	if err := d.QueryRow("SELECT COUNT(*) FROM intercept_pending ip"+where, args...).Scan(&total); err != nil {
+	if err := d.QueryRowContext(ctx, "SELECT COUNT(*) FROM intercept_pending ip"+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -520,7 +579,7 @@ func (d *DB) listInterceptsPage(taskID string, page, size int, filter InterceptA
 		" ORDER BY ip.created_at DESC, ip.id DESC LIMIT $" + fmt.Sprint(limitArg) +
 		" OFFSET $" + fmt.Sprint(offsetArg)
 	args = append(args, size, offset)
-	rows, err := d.Query(dataQ, args...)
+	rows, err := d.QueryContext(ctx, dataQ, args...)
 	if err != nil {
 		return nil, 0, err
 	}
