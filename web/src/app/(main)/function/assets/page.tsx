@@ -845,9 +845,20 @@ export default function AssetsPage() {
     };
   }, [plane, urlRef, detail?.id, setUrlRef]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a company or quick-filter change intentionally resets server pagination.
-  React.useEffect(
-    () => dispatch({ type: "pagination/pageChanged", page: 0 }),
+  const filterResetKey = React.useMemo(
+    () =>
+      JSON.stringify([
+        companyId,
+        unassignedOnly,
+        facets,
+        assetSort,
+        assetOrder,
+        priorityBandParam,
+        scoredParam,
+        freshnessParam,
+        relationKindParam,
+        hasRelationParam,
+      ]),
     [
       companyId,
       unassignedOnly,
@@ -861,6 +872,8 @@ export default function AssetsPage() {
       hasRelationParam,
     ],
   );
+  const appliedFilterResetKeyRef = React.useRef(filterResetKey);
+  const pendingPageResetRef = React.useRef(false);
 
   // Quick-filter values belong to the active tab; carrying them across tabs
   // would silently turn most values into zero-result filters.
@@ -869,6 +882,20 @@ export default function AssetsPage() {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
   React.useEffect(() => {
+    const filtersChanged = appliedFilterResetKeyRef.current !== filterResetKey;
+    if (filtersChanged) {
+      appliedFilterResetKeyRef.current = filterResetKey;
+      pendingPageResetRef.current = true;
+    }
+    if (pendingPageResetRef.current) {
+      if (page !== 0) {
+        // Reset pagination before loading so a filter change never fires a
+        // request for the stale page first.
+        dispatch({ type: "pagination/pageChanged", page: 0 });
+        return;
+      }
+      pendingPageResetRef.current = false;
+    }
     if (plane !== "external") return;
     if (tab === "overview" || tab === "families") return;
     const request = ++assetsRequestRef.current;
@@ -931,6 +958,7 @@ export default function AssetsPage() {
     effectiveQuery,
     manualQuery,
     refreshKey,
+    filterResetKey,
     companyId,
     unassignedOnly,
     assetSort,

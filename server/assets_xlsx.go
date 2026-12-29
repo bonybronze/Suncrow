@@ -155,7 +155,7 @@ func (s *Server) exportAssetsXLSX(w http.ResponseWriter, r *http.Request, as *db
 	for _, spec := range sheets {
 		query := aq
 		query.typ = spec.Type
-		first, total, err := queryAssetList(as, query, assetExportPageSize, 0)
+		first, total, err := queryAssetList(r.Context(), as, query, assetExportPageSize, 0)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
@@ -243,6 +243,9 @@ func (s *Server) exportAssetsXLSX(w http.ResponseWriter, r *http.Request, as *db
 		rowNumber := 2
 		page := item.first
 		for offset := 0; written < assetExportXLSXMaxRows; offset += assetExportPageSize {
+			if err := r.Context().Err(); err != nil {
+				return
+			}
 			for _, asset := range page {
 				if written >= assetExportXLSXMaxRows {
 					break
@@ -259,7 +262,7 @@ func (s *Server) exportAssetsXLSX(w http.ResponseWriter, r *http.Request, as *db
 			}
 			query := aq
 			query.typ = item.spec.Type
-			page, _, err = queryAssetList(as, query, assetExportPageSize, offset+assetExportPageSize)
+			page, _, err = queryAssetList(r.Context(), as, query, assetExportPageSize, offset+assetExportPageSize)
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, err.Error())
 				return

@@ -192,12 +192,15 @@ func (s *Server) buildCompanyAssetsExport(
 		external := []byte{'['}
 		first := true
 		query := assetListQuery{companyID: companyID, sort: db.DefaultAssetSort()}
-		page, total, err := queryAssetList(as, query, assetExportPageSize, 0)
+		page, total, err := queryAssetList(ctx, as, query, assetExportPageSize, 0)
 		if err != nil {
 			return nil, "", "", meta, err
 		}
 		externalWritten := 0
 		for offset := 0; written < assetExportMaxRows; offset += assetExportPageSize {
+			if err := ctx.Err(); err != nil {
+				return nil, "", "", meta, err
+			}
 			if len(page) == 0 {
 				break
 			}
@@ -225,7 +228,7 @@ func (s *Server) buildCompanyAssetsExport(
 			if err := progress(written, grandTotal); err != nil {
 				return nil, "", "", meta, err
 			}
-			page, _, err = queryAssetList(as, query, assetExportPageSize, offset+assetExportPageSize)
+			page, _, err = queryAssetList(ctx, as, query, assetExportPageSize, offset+assetExportPageSize)
 			if err != nil {
 				return nil, "", "", meta, err
 			}
@@ -369,11 +372,14 @@ func (s *Server) buildCompanyAssetsExport(
 					return nil, "", "", meta, err
 				}
 				query := assetListQuery{companyID: companyID, typ: spec.Kind, sort: db.DefaultAssetSort()}
-				page, total, err := queryAssetList(as, query, assetExportPageSize, 0)
+				page, total, err := queryAssetList(ctx, as, query, assetExportPageSize, 0)
 				if err != nil {
 					return nil, "", "", meta, err
 				}
 				for offset := 0; written < limit; offset += assetExportPageSize {
+					if err := ctx.Err(); err != nil {
+						return nil, "", "", meta, err
+					}
 					if len(page) == 0 {
 						break
 					}
@@ -406,7 +412,7 @@ func (s *Server) buildCompanyAssetsExport(
 					if err := progress(written, grandTotal); err != nil {
 						return nil, "", "", meta, err
 					}
-					page, _, err = queryAssetList(as, query, assetExportPageSize, offset+assetExportPageSize)
+					page, _, err = queryAssetList(ctx, as, query, assetExportPageSize, offset+assetExportPageSize)
 					if err != nil {
 						return nil, "", "", meta, err
 					}

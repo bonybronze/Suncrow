@@ -329,7 +329,10 @@ type Manager struct {
 	tasks       map[string]*Task
 	active      string
 	trafficOn   bool // traffic capture switch (off by default; settings.traffic_capture)
-	llmRecOn    bool // LLM recording switch (off by default; settings.llm_record)
+	// agentTrafficBinding mirrors settings.agent_traffic_binding so tool
+	// assembly and finding writes never hit PostgreSQL just to read a flag.
+	agentTrafficBinding bool
+	llmRecOn            bool // LLM recording switch (off by default; settings.llm_record)
 	// Web search switch and source (off by default; settings.web_search_*). brave-free needs braveKey; tavily needs tavilyKey;
 	// keenable works keyless or with keenableKey.
 	// webSearchProxy is a separate egress proxy (http/https/socks5), unrelated to the MITM proxy that records traffic.
@@ -635,6 +638,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
 	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
+	// Agent traffic binding switch (off by default). Read on every tool
+	// assembly, so it is mirrored in memory like the capture switch above.
+	m.agentTrafficBinding = pg.GetBool(settingAgentTrafficBinding, false)
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// Load persisted web-search config (default: off, ddgs).
@@ -695,6 +701,27 @@ func (m *Manager) SetTrafficEnabled(on bool) error {
 	// ProxyAddr/ProxyCACert honor it. putSettings rebuilds agents next (applyLLM),
 	// which re-spawns the MCP with the new args/env.
 	m.syncBrowserMCPProxy()
+	return nil
+}
+
+// AgentTrafficBindingEnabled reports whether agents may bind captured traffic
+// to findings automatically (off by default; settings.agent_traffic_binding).
+func (m *Manager) AgentTrafficBindingEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.agentTrafficBinding
+}
+
+// SetAgentTrafficBindingEnabled persists and applies the agent traffic-binding
+// switch. The in-memory mirror is what agent tool assembly reads, so the switch
+// applies without a database round-trip on every schema build.
+func (m *Manager) SetAgentTrafficBindingEnabled(on bool) error {
+	if err := m.pg.SetBool(settingAgentTrafficBinding, on); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.agentTrafficBinding = on
+	m.mu.Unlock()
 	return nil
 }
 

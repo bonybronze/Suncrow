@@ -197,9 +197,9 @@ func (s *Server) mcpCallTool(ctx context.Context, principal *Principal, name str
 	case "suncrow_list_companies":
 		return s.mcpListCompanies(args)
 	case "suncrow_asset_overview":
-		return s.mcpAssetOverview(args)
+		return s.mcpAssetOverview(ctx, args)
 	case "suncrow_search_assets":
-		return s.mcpSearchAssets(args)
+		return s.mcpSearchAssets(ctx, args)
 	case "suncrow_get_asset_context":
 		return s.mcpGetAssetContext(args)
 	case "suncrow_list_asset_families":
@@ -265,7 +265,7 @@ func (s *Server) mcpListCompanies(args json.RawMessage) (any, error) {
 	return map[string]any{"count": len(out), "companies": out}, nil
 }
 
-func (s *Server) mcpAssetOverview(args json.RawMessage) (any, error) {
+func (s *Server) mcpAssetOverview(ctx context.Context, args json.RawMessage) (any, error) {
 	var in struct {
 		CompanyID  int64 `json:"company_id"`
 		Unassigned bool  `json:"unassigned"`
@@ -280,14 +280,14 @@ func (s *Server) mcpAssetOverview(args json.RawMessage) (any, error) {
 	if as == nil {
 		return nil, errors.New("database unavailable")
 	}
-	overview, err := as.Overview(in.CompanyID, in.Unassigned)
+	overview, err := as.OverviewCtx(ctx, in.CompanyID, in.Unassigned)
 	if err != nil {
 		return nil, err
 	}
 	return overview, nil
 }
 
-func (s *Server) mcpSearchAssets(args json.RawMessage) (any, error) {
+func (s *Server) mcpSearchAssets(ctx context.Context, args json.RawMessage) (any, error) {
 	var in struct {
 		DSL        string `json:"dsl"`
 		Type       string `json:"type"`
@@ -345,7 +345,7 @@ func (s *Server) mcpSearchAssets(args json.RawMessage) (any, error) {
 	if as == nil {
 		return nil, errors.New("database unavailable")
 	}
-	assets, total, err := queryAssetList(as, aq, limit, offset)
+	assets, total, err := queryAssetList(ctx, as, aq, limit, offset)
 	if err != nil {
 		return nil, err
 	}

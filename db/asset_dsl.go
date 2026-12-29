@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -634,15 +635,25 @@ func (s *AssetStore) CountDSL(dsl, typ string, taskID int64, filters ...AssetLis
 // CountDSLForCompany is CountDSL narrowed to one company's assets (companyID > 0).
 // The company clause is ANDed outside the compiled DSL, so no DSL text can escape it.
 func (s *AssetStore) CountDSLForCompany(dsl, typ string, taskID, companyID int64, filters ...AssetListFilter) (int, error) {
-	return s.countDSLScoped(dsl, typ, taskID, companyID, false, filters...)
+	return s.countDSLScoped(context.Background(), dsl, typ, taskID, companyID, false, filters...)
+}
+
+// CountDSLForCompanyCtx is CountDSLForCompany with request cancellation.
+func (s *AssetStore) CountDSLForCompanyCtx(ctx context.Context, dsl, typ string, taskID, companyID int64, filters ...AssetListFilter) (int, error) {
+	return s.countDSLScoped(ctx, dsl, typ, taskID, companyID, false, filters...)
 }
 
 // CountDSLUnassigned is CountDSL restricted to assets with no company.
 func (s *AssetStore) CountDSLUnassigned(dsl, typ string, filters ...AssetListFilter) (int, error) {
-	return s.countDSLScoped(dsl, typ, 0, 0, true, filters...)
+	return s.countDSLScoped(context.Background(), dsl, typ, 0, 0, true, filters...)
 }
 
-func (s *AssetStore) countDSLScoped(dsl, typ string, taskID, companyID int64, unassigned bool, filters ...AssetListFilter) (int, error) {
+// CountDSLUnassignedCtx is CountDSLUnassigned with request cancellation.
+func (s *AssetStore) CountDSLUnassignedCtx(ctx context.Context, dsl, typ string, filters ...AssetListFilter) (int, error) {
+	return s.countDSLScoped(ctx, dsl, typ, 0, 0, true, filters...)
+}
+
+func (s *AssetStore) countDSLScoped(ctx context.Context, dsl, typ string, taskID, companyID int64, unassigned bool, filters ...AssetListFilter) (int, error) {
 	filter := firstAssetListFilter(filters)
 	node, err := ParseDSL(dsl)
 	if err != nil {
@@ -670,7 +681,7 @@ func (s *AssetStore) countDSLScoped(dsl, typ string, taskID, companyID int64, un
 	where += " AND quality = 'ok'"
 	where = filter.appendWhere(where, &args)
 	var n int
-	err = s.db.QueryRow("SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
+	err = s.db.QueryRowContext(ctx, "SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
 	return n, err
 }
 
@@ -685,25 +696,35 @@ func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int, 
 // QueryDSLForCompany is QueryDSL narrowed to one company's assets (companyID > 0).
 // The company clause is ANDed outside the compiled DSL, so no DSL text can escape it.
 func (s *AssetStore) QueryDSLForCompany(dsl, typ string, taskID, companyID int64, limit, offset int, filters ...AssetListFilter) ([]*Asset, error) {
-	return s.queryDSLScoped(dsl, typ, taskID, companyID, false, limit, offset, DefaultAssetSort(), filters...)
+	return s.queryDSLScoped(context.Background(), dsl, typ, taskID, companyID, false, limit, offset, DefaultAssetSort(), filters...)
 }
 
 // QueryDSLForCompanySorted is QueryDSLForCompany with a validated sort order.
 func (s *AssetStore) QueryDSLForCompanySorted(dsl, typ string, taskID, companyID int64, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
-	return s.queryDSLScoped(dsl, typ, taskID, companyID, false, limit, offset, sort, filters...)
+	return s.queryDSLScoped(context.Background(), dsl, typ, taskID, companyID, false, limit, offset, sort, filters...)
+}
+
+// QueryDSLForCompanySortedCtx is QueryDSLForCompanySorted with request cancellation.
+func (s *AssetStore) QueryDSLForCompanySortedCtx(ctx context.Context, dsl, typ string, taskID, companyID int64, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
+	return s.queryDSLScoped(ctx, dsl, typ, taskID, companyID, false, limit, offset, sort, filters...)
 }
 
 // QueryDSLUnassigned is QueryDSL restricted to assets with no company.
 func (s *AssetStore) QueryDSLUnassigned(dsl, typ string, limit, offset int, filters ...AssetListFilter) ([]*Asset, error) {
-	return s.queryDSLScoped(dsl, typ, 0, 0, true, limit, offset, DefaultAssetSort(), filters...)
+	return s.queryDSLScoped(context.Background(), dsl, typ, 0, 0, true, limit, offset, DefaultAssetSort(), filters...)
 }
 
 // QueryDSLUnassignedSorted is QueryDSLUnassigned with a validated sort order.
 func (s *AssetStore) QueryDSLUnassignedSorted(dsl, typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
-	return s.queryDSLScoped(dsl, typ, 0, 0, true, limit, offset, sort, filters...)
+	return s.queryDSLScoped(context.Background(), dsl, typ, 0, 0, true, limit, offset, sort, filters...)
 }
 
-func (s *AssetStore) queryDSLScoped(dsl, typ string, taskID, companyID int64, unassigned bool, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
+// QueryDSLUnassignedSortedCtx is QueryDSLUnassignedSorted with request cancellation.
+func (s *AssetStore) QueryDSLUnassignedSortedCtx(ctx context.Context, dsl, typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
+	return s.queryDSLScoped(ctx, dsl, typ, 0, 0, true, limit, offset, sort, filters...)
+}
+
+func (s *AssetStore) queryDSLScoped(ctx context.Context, dsl, typ string, taskID, companyID int64, unassigned bool, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
 	filter := firstAssetListFilter(filters)
 	if limit <= 0 {
 		limit = 50
@@ -739,7 +760,7 @@ func (s *AssetStore) queryDSLScoped(dsl, typ string, taskID, companyID int64, un
 	args = append(args, limit, offset)
 	q := assetSelectCols + assetPriorityJoin(sort, filter) + " WHERE " + where +
 		fmt.Sprintf(" ORDER BY %s LIMIT $%d OFFSET $%d", sort.orderByClause(), len(args)-1, len(args))
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -749,7 +770,7 @@ func (s *AssetStore) queryDSLScoped(dsl, typ string, taskID, companyID int64, un
 		return nil, err
 	}
 	if taskID > 0 {
-		if err := s.hydrateTaskAssetSources(taskID, assets); err != nil {
+		if err := s.hydrateTaskAssetSourcesCtx(ctx, taskID, assets); err != nil {
 			return nil, err
 		}
 	}
@@ -775,7 +796,7 @@ func (s *AssetStore) QueryDSLInScopeSorted(dsl, typ string, taskID int64, limit,
 		return nil, err
 	}
 	if taskID <= 0 {
-		return s.queryDSLScoped(dsl, typ, 0, 0, false, limit, offset, sort, filter)
+		return s.queryDSLScoped(context.Background(), dsl, typ, 0, 0, false, limit, offset, sort, filter)
 	}
 	if limit <= 0 {
 		limit = 50

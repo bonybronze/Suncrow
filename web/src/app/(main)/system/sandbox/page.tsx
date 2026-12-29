@@ -105,10 +105,7 @@ export default function SandboxPage() {
   }, []);
 
   React.useEffect(() => {
-    void (async () => {
-      await load(false);
-      await load(true);
-    })();
+    void load(true);
     return setVisibleInterval(() => load(true), 8000);
   }, [load]);
 

@@ -1642,6 +1642,11 @@ func (s *AssetStore) QueryByType(typ string, limit, offset int) ([]*Asset, error
 // QueryByTypeSorted is QueryByType with a validated sort order and optional
 // orthogonal filter.
 func (s *AssetStore) QueryByTypeSorted(typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
+	return s.QueryByTypeSortedCtx(context.Background(), typ, limit, offset, sort, filters...)
+}
+
+// QueryByTypeSortedCtx is QueryByTypeSorted with request cancellation.
+func (s *AssetStore) QueryByTypeSortedCtx(ctx context.Context, typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
 	filter := firstAssetListFilter(filters)
 	if limit <= 0 {
 		limit = 50
@@ -1652,7 +1657,7 @@ func (s *AssetStore) QueryByTypeSorted(typ string, limit, offset int, sort Asset
 	args := []any{typ}
 	where := filter.appendWhere("type = $1 AND quality = 'ok'", &args)
 	q := assetSelectCols + assetPriorityJoin(sort, filter) + " WHERE " + where + pageClauseSorted(&args, limit, offset, sort)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1662,11 +1667,16 @@ func (s *AssetStore) QueryByTypeSorted(typ string, limit, offset int, sort Asset
 
 // CountByType returns the total number of assets of a type (for server-side pagination).
 func (s *AssetStore) CountByType(typ string, filters ...AssetListFilter) (int, error) {
+	return s.CountByTypeCtx(context.Background(), typ, filters...)
+}
+
+// CountByTypeCtx is CountByType with request cancellation.
+func (s *AssetStore) CountByTypeCtx(ctx context.Context, typ string, filters ...AssetListFilter) (int, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{typ}
 	where := filter.appendWhere("type = $1 AND quality = 'ok'", &args)
 	var n int
-	err := s.db.QueryRow("SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
 	return n, err
 }
 
@@ -1679,6 +1689,11 @@ func (s *AssetStore) QueryByCompany(companyID int64, typ string, limit, offset i
 // QueryByCompanySorted is QueryByCompany with a validated sort order and
 // optional orthogonal filter.
 func (s *AssetStore) QueryByCompanySorted(companyID int64, typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
+	return s.QueryByCompanySortedCtx(context.Background(), companyID, typ, limit, offset, sort, filters...)
+}
+
+// QueryByCompanySortedCtx is QueryByCompanySorted with request cancellation.
+func (s *AssetStore) QueryByCompanySortedCtx(ctx context.Context, companyID int64, typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{companyID}
 	where := "company_id = $1 AND quality = 'ok'"
@@ -1688,7 +1703,7 @@ func (s *AssetStore) QueryByCompanySorted(companyID int64, typ string, limit, of
 	}
 	where = filter.appendWhere(where, &args)
 	q := assetSelectCols + assetPriorityJoin(sort, filter) + " WHERE " + where + pageClauseSorted(&args, limit, offset, sort)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1697,6 +1712,11 @@ func (s *AssetStore) QueryByCompanySorted(companyID int64, typ string, limit, of
 }
 
 func (s *AssetStore) CountByCompany(companyID int64, typ string, filters ...AssetListFilter) (int, error) {
+	return s.CountByCompanyCtx(context.Background(), companyID, typ, filters...)
+}
+
+// CountByCompanyCtx is CountByCompany with request cancellation.
+func (s *AssetStore) CountByCompanyCtx(ctx context.Context, companyID int64, typ string, filters ...AssetListFilter) (int, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{companyID}
 	where := "company_id = $1 AND quality = 'ok'"
@@ -1706,7 +1726,7 @@ func (s *AssetStore) CountByCompany(companyID int64, typ string, filters ...Asse
 	}
 	where = filter.appendWhere(where, &args)
 	var n int
-	err := s.db.QueryRow("SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
 	return n, err
 }
 
@@ -1718,6 +1738,11 @@ func (s *AssetStore) QueryUnassigned(typ string, limit, offset int) ([]*Asset, e
 // QueryUnassignedSorted is QueryUnassigned with a validated sort order and
 // optional orthogonal filter.
 func (s *AssetStore) QueryUnassignedSorted(typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
+	return s.QueryUnassignedSortedCtx(context.Background(), typ, limit, offset, sort, filters...)
+}
+
+// QueryUnassignedSortedCtx is QueryUnassignedSorted with request cancellation.
+func (s *AssetStore) QueryUnassignedSortedCtx(ctx context.Context, typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{}
 	where := "company_id IS NULL AND quality = 'ok'"
@@ -1727,7 +1752,7 @@ func (s *AssetStore) QueryUnassignedSorted(typ string, limit, offset int, sort A
 	}
 	where = filter.appendWhere(where, &args)
 	q := assetSelectCols + assetPriorityJoin(sort, filter) + " WHERE " + where + pageClauseSorted(&args, limit, offset, sort)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1737,6 +1762,11 @@ func (s *AssetStore) QueryUnassignedSorted(typ string, limit, offset int, sort A
 
 // CountUnassigned counts assets with no company, optionally filtered by type.
 func (s *AssetStore) CountUnassigned(typ string, filters ...AssetListFilter) (int, error) {
+	return s.CountUnassignedCtx(context.Background(), typ, filters...)
+}
+
+// CountUnassignedCtx is CountUnassigned with request cancellation.
+func (s *AssetStore) CountUnassignedCtx(ctx context.Context, typ string, filters ...AssetListFilter) (int, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{}
 	where := "company_id IS NULL AND quality = 'ok'"
@@ -1746,7 +1776,7 @@ func (s *AssetStore) CountUnassigned(typ string, filters ...AssetListFilter) (in
 	}
 	where = filter.appendWhere(where, &args)
 	var n int
-	err := s.db.QueryRow("SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
 	return n, err
 }
 
@@ -1775,6 +1805,11 @@ func (s *AssetStore) QueryByTask(taskID int64, typ string, limit, offset int) ([
 // QueryByTaskSorted is QueryByTask with a validated sort order and optional
 // orthogonal filter.
 func (s *AssetStore) QueryByTaskSorted(taskID int64, typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
+	return s.QueryByTaskSortedCtx(context.Background(), taskID, typ, limit, offset, sort, filters...)
+}
+
+// QueryByTaskSortedCtx is QueryByTaskSorted with request cancellation.
+func (s *AssetStore) QueryByTaskSortedCtx(ctx context.Context, taskID int64, typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{taskID}
 	where := "$1 = ANY(task_ids) AND quality = 'ok'"
@@ -1784,7 +1819,7 @@ func (s *AssetStore) QueryByTaskSorted(taskID int64, typ string, limit, offset i
 	}
 	where = filter.appendWhere(where, &args)
 	q := assetSelectCols + assetPriorityJoin(sort, filter) + " WHERE " + where + pageClauseSorted(&args, limit, offset, sort)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1793,13 +1828,18 @@ func (s *AssetStore) QueryByTaskSorted(taskID int64, typ string, limit, offset i
 	if err != nil {
 		return nil, err
 	}
-	if err := s.hydrateTaskAssetSources(taskID, assets); err != nil {
+	if err := s.hydrateTaskAssetSourcesCtx(ctx, taskID, assets); err != nil {
 		return nil, err
 	}
 	return assets, nil
 }
 
 func (s *AssetStore) CountByTask(taskID int64, typ string, filters ...AssetListFilter) (int, error) {
+	return s.CountByTaskCtx(context.Background(), taskID, typ, filters...)
+}
+
+// CountByTaskCtx is CountByTask with request cancellation.
+func (s *AssetStore) CountByTaskCtx(ctx context.Context, taskID int64, typ string, filters ...AssetListFilter) (int, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{taskID}
 	where := "$1 = ANY(task_ids) AND quality = 'ok'"
@@ -1809,12 +1849,17 @@ func (s *AssetStore) CountByTask(taskID int64, typ string, filters ...AssetListF
 	}
 	where = filter.appendWhere(where, &args)
 	var n int
-	err := s.db.QueryRow("SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
 	return n, err
 }
 
 func (s *AssetStore) CountsByTypeForTask(taskID int64) (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE $1 = ANY(task_ids) AND quality = 'ok' GROUP BY type`, taskID)
+	return s.CountsByTypeForTaskCtx(context.Background(), taskID)
+}
+
+// CountsByTypeForTaskCtx is CountsByTypeForTask with request cancellation.
+func (s *AssetStore) CountsByTypeForTaskCtx(ctx context.Context, taskID int64) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT type, COUNT(*) FROM assets WHERE $1 = ANY(task_ids) AND quality = 'ok' GROUP BY type`, taskID)
 	if err != nil {
 		return nil, err
 	}

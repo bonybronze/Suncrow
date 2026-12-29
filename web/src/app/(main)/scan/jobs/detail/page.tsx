@@ -249,12 +249,17 @@ export default function ScanJobDetailPage() {
       }
     };
     void loadOptions();
+    if (!jobActive) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const stop = setVisibleInterval(loadOptions, 30000);
     return () => {
       cancelled = true;
       stop();
     };
-  }, [companyID, jobID, jobReady]);
+  }, [companyID, jobActive, jobID, jobReady]);
 
   const baseCandidates = React.useMemo(
     () =>

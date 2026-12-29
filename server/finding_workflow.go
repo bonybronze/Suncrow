@@ -216,7 +216,7 @@ func (s *Server) toolBindFindingTraffic() actool.CoreTool {
 			if agent.RunInfoFrom(ctx).TaskMode == db.TaskModeTriage {
 				return actool.Errorf("bind_finding_traffic is unavailable in a finding-triage task: triage never modifies original findings or traffic bindings"), nil
 			}
-			if !s.m.pg.GetBool(settingAgentTrafficBinding, false) {
+			if !s.m.AgentTrafficBindingEnabled() {
 				return actool.Errorf("agent automatic traffic binding is disabled; enable it in system settings, or bind manually on the page."), nil
 			}
 			var args struct {

@@ -42,6 +42,7 @@ import (
 	"github.com/LCUstiEcho/suncrow/report"
 	"github.com/LCUstiEcho/suncrow/server/perm"
 	"github.com/LCUstiEcho/suncrow/traffic"
+	"golang.org/x/sync/singleflight"
 )
 
 // BuildVersion is the backend application version, injected from cmd/suncrow at
@@ -152,9 +153,10 @@ type Server struct {
 	// wake-up from claiming the same batch concurrently.
 	completionMu sync.Mutex
 
-	readyPG     readyCache
-	readCacheMu sync.Mutex
-	readCache   map[string]queryCacheEntry
+	readyPG         readyCache
+	readCacheMu     sync.Mutex
+	readCache       map[string]queryCacheEntry
+	readCacheFlight singleflight.Group
 
 	// destructMu guards destructTokens, the single-use dry-run confirmation
 	// tokens of delete_assets_by_host (destruct_confirm.go).
@@ -433,11 +435,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
-		wireTools(m.pg, domainReg)   // built-in tools table: filter per agent + override description/schema + inject defaults
-		claimAgentHooks(m.pg)        // remember the owner so Manager.Close clears these hooks
-		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
-		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
-		s.seedOrchestrationTools()   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		wireToolsWithSettings(m.pg, domainReg, m.AgentTrafficBindingEnabled, m.TrafficEnabled) // built-in tools table: filter per agent + override description/schema + inject defaults
+		claimAgentHooks(m.pg)                                                                  // remember the owner so Manager.Close clears these hooks
+		seedPrompts(m.pg)                                                                      // seed built-in agent default prompt bodies into agent_prompts (only when empty)
+		warnBrokenSkills(s.skillDir)                                                           // surface skills whose frontmatter silently failed to parse
+		s.seedOrchestrationTools()                                                             // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -1891,6 +1893,12 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 			out["assets"] = total
 			out["asset_counts"] = counts
 		}
+	}
+	if scope == "status" {
+		// Callers only need global readiness here (the overview header polls it
+		// every 5s). Skip resolving the active task and its node statistics.
+		writeJSON(w, 200, out)
+		return
 	}
 
 	// resolve the task: explicit ?task=<id> binds to that task (so a detail view
@@ -3808,8 +3816,8 @@ func (s *Server) resolveAssetIDs(ids []int64) map[int64]*db.Asset {
 func (s *Server) findingStats(w http.ResponseWriter, r *http.Request) {
 	// Counts and facets use the same filter application as the list, group,
 	// asset-tree and export endpoints.
-	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "finding-stats", r.URL.Query(), 15*time.Second, func() (any, error) {
-		return s.m.pg.FindingStatsForFilterCtx(r.Context(), findingFilterFromQuery(r.URL.Query()))
+	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "finding-stats", r.URL.Query(), 15*time.Second, func(ctx context.Context) (any, error) {
+		return s.m.pg.FindingStatsForFilterCtx(ctx, findingFilterFromQuery(r.URL.Query()))
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -5448,7 +5456,6 @@ func (s *Server) settingsPayloadCtx(ctx context.Context) map[string]any {
 		db.SettingTaskBudgetTokens, db.SettingTaskBudgetTurns,
 		settingRiskAIReviewEnabled, settingRiskAIRefreshOutdated, settingRiskRuleAutoApply,
 		settingRiskVerifyEnabled, settingRiskVerifyAuto, settingRiskPOCEnabled, settingRiskAIDailyLimit,
-		settingAgentTrafficBinding,
 		settingTriageProfile, settingTriageMinConfidence,
 		settingWorkers,
 		settingLLMPoolOn, settingLLMPoolBindFallback,
@@ -5545,7 +5552,7 @@ func (s *Server) settingsPayloadCtx(ctx context.Context) map[string]any {
 	}
 	return map[string]any{
 		"traffic_capture":          s.m.TrafficEnabled(),
-		"agent_traffic_binding":    boolValue(settingAgentTrafficBinding, false),
+		"agent_traffic_binding":    s.m.AgentTrafficBindingEnabled(),
 		"triage_profile_id":        triageProfile,
 		"triage_min_confidence":    triageConfidence,
 		"llm_record":               s.m.LLMRecordEnabled(),
@@ -5955,7 +5962,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.invalidateProfileAgents()
 	}
 	if req.AgentTrafficBinding != nil {
-		if err := s.m.pg.SetBool(settingAgentTrafficBinding, *req.AgentTrafficBinding); err != nil {
+		if err := s.m.SetAgentTrafficBindingEnabled(*req.AgentTrafficBinding); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -6523,7 +6530,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	counts, _ := s.m.Assets().CountsByTypeForTask(taskID)
+	counts, _ := s.m.Assets().CountsByTypeForTaskCtx(r.Context(), taskID)
 	var ledger *db.CoverageLedger
 	if t.CoverageEnabled {
 		ledger, _ = s.m.Assets().CoverageLedger(taskID)

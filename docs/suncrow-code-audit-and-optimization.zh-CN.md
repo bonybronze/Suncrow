@@ -1057,6 +1057,45 @@ docker compose exec -T postgres psql -U suncrow -d suncrow -P pager=off
 
 **A.8 阶段结论**：本轮新增的主要收益是防止“慢请求叠发 + 旧任务串状态”，并去掉导出逐页重复计数与最近活动大字段传输。未改数据库 schema，仅在已有 `0180` 迁移上保留扫描活跃租约索引。前端旧 `dashboard-page.reducer.test.mjs` 仍有 2 个与本次无关的 action 名漂移失败（测试使用 `liveLoaded / opsLoaded`，reducer 已是 `livePatched / opsPatched`），未在本批改动范围内修改。
 
+### A.9 落地后持续 review（第 77–106 轮，2026-12-29）
+
+本段接续 A.8，重点转向“工具组装/统计轮询的隐式数据库读”“列表请求取消”“并发缓存穿透”和“前端重复请求”。验证以 Kali 临时 worktree + 临时 PostgreSQL 库进行，不触碰部署库。
+
+| 轮次 | 关注面 | 结论 / 新发现 | 落点 |
+| ---: | --- | --- | --- |
+| 77 | 工具组装设置读取 | `wireTools` 注册的两个开关钩子直接调用 `pg.GetBool`，每次工具 schema 组装/写入路径都会打 PostgreSQL；为 `Manager` 增加 `agentTrafficBinding` 内存镜像、`AgentTrafficBindingEnabled / SetAgentTrafficBindingEnabled`，新增 `wireToolsWithSettings` 由服务端传入 Manager 方法，保留 `wireTools` 原签名供测试使用 | `server/manager.go`、`server/assembly.go`、`server/server.go` |
+| 78 | 设置读写一致性 | `toolBindFindingTraffic` 与 `settingsPayload` 改读内存镜像，`PUT /api/settings` 改走 setter；`finding_workflow_test` 清理与写路径同步改 setter；新增设置镜像回归测试，并验证 `wireTools` 相关旧测试仍走 DB 默认钩子全部通过 | `server/finding_workflow.go`、`server/finding_workflow_test.go`、`server/manager_traffic_binding_test.go` |
+| 79 | 首页 5 秒状态轮询 | `/api/stats?scope=status` 仍会解析当前任务并执行 `StatsByKindStateCtx`；改为返回全局 `engine_mode / llm_configured` 后立即返回。新增单测：带 active task 的 Manager 下 `scope=status` 不触发任务统计，也不输出 `active_task / exploration` | `server/server.go`、`server/stats_status_scope_test.go` |
+| 80 | 任务沙箱卡片初始化 | 初始同时 `load(false)` 与 `load(true)`，两个响应竞争写 `status`，旧响应可能覆盖带 stats 的结果；改为只请求带 stats 的超集 | `web/src/app/(main)/function/tasks/detail/_tabs/task-sandbox-card.tsx` |
+| 81 | 系统沙箱页初始化 | 顺序 `await load(false); await load(true)` 首屏固定发两次请求；保留一次 `load(true)`，后续 8 秒可见性轮询不变 | `web/src/app/(main)/system/sandbox/page.tsx` |
+| 82 | 资产筛选翻页请求 | 分页重置 effect 声明在列表 effect 之后：筛选变化时先按旧 page 发出一次请求，再被重置到 0 页发出第二次。把重置逻辑合入列表 effect，发现筛选变化且 page≠0 时先 dispatch 回 0 并直接 return，仅发一次请求；非数据 tab/其他 plane 的重置语义保持 | `web/src/app/(main)/function/assets/page.tsx` |
+| 83 | 查询缓存并发 miss | `cachedJSONRead` 在 miss 时并发请求会各自执行 loader，热点概览/统计存在 stampede；改用 `singleflight.DoChan` 按最终 key 合并，flight 内二次检查缓存，失败不缓存可重试，等待方遵守自身 ctx 取消，共享 loader 使用去取消但 30 秒有界的 context；新增并发合并与错误重试单测 | `server/query_cache.go`、`server/server.go`、`server/query_cache_test.go` |
+| 84 | 资产列表取消传播（DB） | 资产列表/计数仍使用无 context 的 `Query / QueryRow`；为按类型、公司、未归属、任务的 Sorted/Count、DSL 查询与计数、质量查询、`AttachAssetPriorities`、任务来源补水新增 Ctx 版本，旧方法保留为 `context.Background()` 兼容包装；`queryAssetList` 接收 ctx 并全部走 Ctx | `db/assets.go`、`db/asset_dsl.go`、`db/asset_quality_store.go`、`db/asset_priority.go`、`db/task_assets.go`、`server/assets.go` |
+| 85 | 资产导出分页取消 | 导出构建器、旧 CSV/JSON 导出与 XLSX 导出都只依赖请求结束被动中断；在每个分页循环顶部检查 `ctx.Err()`，旧响应式导出在循环中检查 `r.Context()` 并中止，避免客户端离开后继续逐页扫描 | `server/assets.go`、`server/assets_export_builder.go`、`server/assets_xlsx.go`、`server/company_asset_export_builder.go` |
+| 86 | 任务资产计数与质量报告 | `assetCounts?task_id=`、`/api/report` 的 `CountsByTypeForTask` 与 `/api/assets/quality` 的 `QualityReport` 仍未传 ctx；新增 `CountsByTypeForTaskCtx / QualityReportCtx` 并在 HTTP handler 传入 `r.Context()` | `db/assets.go`、`db/asset_quality_store.go`、`server/assets.go`、`server/server.go` |
+| 87 | MCP 资产工具取消 | `mcpSearchAssets` 已传 ctx，`mcpAssetOverview` 仍调用无 ctx 的 `Overview`；两者改为接收 `mcpCallTool` 的 ctx 并分别走 `queryAssetList(ctx, …)` 与 `OverviewCtx`。其余按 id 的低频 MCP 查询暂不扩改 | `server/mcp_server.go` |
+| 88 | 代理节点安装弹窗轮询 | 安装弹窗内节点详情每 4 秒永久轮询，节点已 online/draining/revoked 后无意义；依据 `liveNode.status` 在终态停止 interval，仅保留打开时一次即时刷新 | `web/src/app/(main)/proxy/nodes/page.tsx` |
+| 89 | 扫描作业详情基线列表轮询 | 基线作业下拉每 30 秒永久刷新最多 200 条作业；保留首载，只在作业 active 时启动 30 秒可见性轮询，作业终态后自动停止 | `web/src/app/(main)/scan/jobs/detail/page.tsx` |
+| 90 | 可见性轮询基础设施复核 | 复核 `setVisibleInterval`：隐藏页暂停、focus 立即刷新、`running` 防重叠、cleanup 清定时器并移除 `visibilitychange` 监听；结论正确，无需修改 | `web/src/lib/polling.ts` |
+| 91 | 数据库连接池与 HTTP 超时 | 连接池 max open/idle 已按配置设置、30 分钟连接寿命、5 分钟空闲回收；HTTP `ReadHeaderTimeout=10s`、`ReadTimeout=30m`、`IdleTimeout=2m`，`WriteTimeout` 有意留空以支持 SSE 长连接，维持现状 | `db/db.go`、`cmd/suncrow/main.go` |
+| 92 | `assets` 索引与 seq scan | 检查真实迁移后索引：已有 `(company_id,type)`、`(quality,type,last_seen)`、`(type,last_seen)`、`task_ids GIN`、tags/technologies/c_segment 等；累计 seq scan 平均每次约覆盖小表大部分行，规划器选顺序扫描合理，未凭计数盲加索引 | `db` schema / Kali `pg_indexes` |
+| 93 | `risk_intel_cves` 索引与 seq scan | 已有主键、disclosed/kev/due 部分索引与 matched_assets/matched_companies GIN；seq scan 来自全量匹配/聚合，先不改索引，避免增加写入与维护成本 | `db/risk_calendar.go` / Kali `pg_indexes` |
+| 94 | 导出任务 worker 复核 | 运行中导出每秒 `Get` 状态、每 15 秒 `Heartbeat`，取消在 1 秒内可见；goroutine 通过 done/ctx 有界退出，失败/成功写回用独立 context 防止任务悬挂。当前收益主要来自取消及时性，维持现状 | `server/export_jobs_worker.go` |
+| 95 | 读取缓存键与容量复核 | cache key 含 namespace、全局 data version、用户身份与规范化 query；命中前校验过期；超过 1024 先清过期再整表重置；singleflight flight 内再次校验，避免并发写入覆盖较新值 | `server/query_cache.go` |
+| 96 | 对话页轮询复核 | 运行中消息 1 秒、会话列表运行中 2 秒/空闲 5 秒，均走可见性轮询与 `inflight` 保护；空闲列表需要较快感知其他来源新会话，未强行降频 | `web/src/app/(main)/chat/page.tsx` |
+| 97 | 扫描详情 diff 轮询 | 资产 diff 的 15 秒轮询仅在 `jobActive && baseJobID` 时启动；作业终态后停止，符合预期 | `web/src/app/(main)/scan/jobs/detail/page.tsx` |
+| 98 | 扫描作业/节点列表轮询 | 作业列表 active 5 秒/空闲 15 秒；扫描节点 5 秒轮询用于心跳与租约可见性且有快照签名去重，不降频 | `web/src/app/(main)/scan/jobs/page.tsx`、`web/src/app/(main)/scan/nodes/page.tsx` |
+| 99 | settings payload 键清理 | 将 `agent_traffic_binding` 从批量 DB 读取 keys 移除改用内存镜像，与 `traffic_capture` 一致；`boolValue` 仍被其它配置使用，构建确认无未用变量 | `server/server.go` |
+| 100 | 资产质量与计数的轮询链路 | 资产页 10 秒可见性轮询的 `assetQuality / assetOverview / assetHealth / counts / facets` 全部已在缓存或 Ctx 路径上；本轮补齐 task counts 与 quality 后，未再发现该页无 ctx 列表查询 | `server/assets.go`、`db/asset_quality_store.go` |
+| 101 | 报告与低频接口 | `/api/report` 的资产类型计数已补 Ctx；`ListAllByKind` 仍为无 Ctx 分页读取，但仅按需报告生成触发、不在轮询热路径，记录为后续可选优化不扩大本次改动 | `server/server.go`、`db/exploration.go` |
+| 102 | 前端静态验证 | `npx tsc --noEmit` 通过；改动文件 Biome 无 error（仅既有 warning/info）；`npm run test:polling` 11/11、assets reducer 测试 6/6 通过；`NEXT_EXPORT=1 next build` 通过 | 前端全量 |
+| 103 | Go 构建与静态检查 | Kali 临时 worktree `gofmt -w`、`go build ./...`、`go vet ./db ./server` 通过；`golang.org/x/sync` 已在 go.mod 直依赖，无需改依赖 | 全仓库 Go |
+| 104 | Go 真实 PG 定向回归 | 新增缓存 singleflight/错误重试、`scope=status` 轻量、设置内存镜像测试全过；finding workflow 3 项、tool 绑定/迁移 11 项、资产列表/质量/XLSX/健康/导出/未归属 API 与 db 资产分页/排序/新鲜度/优先级测试全部通过 | `server`、`db` 定向测试 |
+| 105 | 无 schema 变更与测试库隔离 | 本批未新增迁移；Go 测试通过 `SuffixTestDatabase` 使用临时库后缀（`<临时库>_db/_server`），未连接部署库；验证后清理临时数据库与 worktree，保持部署数据不动 | 验证环境 |
+| 106 | 阶段总检 | 本批修复集中在“热路径隐式 DB 读、无取消查询、重复请求、轮询不收敛、缓存并发穿透”五类；未改业务状态机与数据库结构。仍保留：dashboard 旧 reducer 测试 action 漂移（既有、非本批）、报告 `ListAllByKind` 无 ctx、部分低频 MCP 查询无 ctx、导出 worker 1 秒状态查询，均属可观测的后续低成本优化项 | 全仓库 |
+
+**A.9 阶段结论**：本轮新增的主要收益是去掉工具组装与首页状态轮询的隐式数据库读，补齐资产列表/导出/计数链路的取消传播，合并缓存并发穿透，并把沙箱、代理节点安装弹窗与扫描详情等前端重复/永久轮询收敛为单次或终态停止。Go 定向回归与前端构建均通过；无数据库 schema 变更，部署后即可生效。
+
 ## 附录 B：ARTEX 上游近期更新评审（2026-12-26，保留）
 
 范围：`upstream/main` `5bac165c`，相对本地上次缓存 `9c5069c6`（12-17）共 429 个提交，其中 80 个功能提交。按 `docs/UPSTREAM.md`：不 merge，人工适配，提交信息记录上游 commit。以下只列对 Suncrow 有实际价值或容易被误判的。

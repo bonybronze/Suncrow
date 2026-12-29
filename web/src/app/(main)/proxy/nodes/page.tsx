@@ -1458,11 +1458,15 @@ function EnrollmentDialog({
     }
   }
 
+  const liveStatus = liveNode?.status;
   React.useEffect(() => {
     if (!nodeId) return;
     void refreshLiveNode();
+    // Once the node is online (or drained/revoked) there is nothing left to
+    // wait for; keep the dialog from polling forever.
+    if (liveStatus === "online" || liveStatus === "draining" || liveStatus === "revoked") return;
     return setVisibleInterval(() => refreshLiveNode(), 4000);
-  }, [nodeId, refreshLiveNode]);
+  }, [nodeId, liveStatus, refreshLiveNode]);
 
   async function copyCommand(kind: string, command: string) {
     if (await copyText(command, { container: contentRef.current })) {

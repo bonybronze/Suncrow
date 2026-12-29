@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -986,6 +987,11 @@ ORDER BY (`+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_ba
 // rows without making asset listing depend on a task. Each asset exposes its
 // highest scored entry; an asset with no stored scores keeps Priority nil.
 func (s *AssetStore) AttachAssetPriorities(assets []*Asset) error {
+	return s.AttachAssetPrioritiesCtx(context.Background(), assets)
+}
+
+// AttachAssetPrioritiesCtx is AttachAssetPriorities with request cancellation.
+func (s *AssetStore) AttachAssetPrioritiesCtx(ctx context.Context, assets []*Asset) error {
 	if s == nil || s.db == nil || len(assets) == 0 {
 		return nil
 	}
@@ -1001,7 +1007,7 @@ func (s *AssetStore) AttachAssetPriorities(assets []*Asset) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT ar.local_id, es.score_id, es.entry_kind, es.entry_key,
        es.priority_score, es.priority_band,
        CASE WHEN es.evidence_updated_at IS NULL OR es.evidence_updated_at < now() - interval '30 days'

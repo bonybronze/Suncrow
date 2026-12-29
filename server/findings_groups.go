@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,7 +53,7 @@ func findingFilterFromQuery(q url.Values) db.FindingFilter {
 // findingAssetTree serves the "by asset" view's left-hand tree: every asset that
 // carries at least one matching finding, plus the ancestors needed to place it.
 func (s *Server) findingAssetTree(w http.ResponseWriter, r *http.Request) {
-	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "finding-asset-tree", r.URL.Query(), 15*time.Second, func() (any, error) {
+	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "finding-asset-tree", r.URL.Query(), 15*time.Second, func(ctx context.Context) (any, error) {
 		return s.m.pg.BuildFindingAssetTree(findingFilterFromQuery(r.URL.Query()))
 	})
 	if err != nil {

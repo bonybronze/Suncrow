@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -486,7 +487,7 @@ func parseAssetListQuery(q url.Values) (assetListQuery, error) {
 	return aq, nil
 }
 
-func queryAssetList(as *db.AssetStore, aq assetListQuery, limit, offset int) ([]*db.Asset, int, error) {
+func queryAssetList(ctx context.Context, as *db.AssetStore, aq assetListQuery, limit, offset int) ([]*db.Asset, int, error) {
 	assets := []*db.Asset{}
 	total := 0
 	var err error
@@ -501,48 +502,48 @@ func queryAssetList(as *db.AssetStore, aq assetListQuery, limit, offset int) ([]
 	}
 	switch {
 	case aq.quality != "":
-		total, err = as.CountByQuality(aq.quality, aq.typ, aq.companyID, aq.taskID, filter)
+		total, err = as.CountByQualityCtx(ctx, aq.quality, aq.typ, aq.companyID, aq.taskID, filter)
 		if err == nil && offset < total {
-			assets, err = as.QueryByQualitySorted(aq.quality, aq.typ, limit, offset, aq.companyID, aq.taskID, aq.sort, filter)
+			assets, err = as.QueryByQualitySortedCtx(ctx, aq.quality, aq.typ, limit, offset, aq.companyID, aq.taskID, aq.sort, filter)
 		}
 	case aq.dsl != "":
 		if aq.unassigned {
-			total, err = as.CountDSLUnassigned(aq.dsl, aq.typ, filter)
+			total, err = as.CountDSLUnassignedCtx(ctx, aq.dsl, aq.typ, filter)
 			if err == nil && offset < total {
-				assets, err = as.QueryDSLUnassignedSorted(aq.dsl, aq.typ, limit, offset, aq.sort, filter)
+				assets, err = as.QueryDSLUnassignedSortedCtx(ctx, aq.dsl, aq.typ, limit, offset, aq.sort, filter)
 			}
 		} else {
-			total, err = as.CountDSLForCompany(aq.dsl, aq.typ, aq.taskID, aq.companyID, filter)
+			total, err = as.CountDSLForCompanyCtx(ctx, aq.dsl, aq.typ, aq.taskID, aq.companyID, filter)
 			if err == nil && offset < total {
-				assets, err = as.QueryDSLForCompanySorted(aq.dsl, aq.typ, aq.taskID, aq.companyID, limit, offset, aq.sort, filter)
+				assets, err = as.QueryDSLForCompanySortedCtx(ctx, aq.dsl, aq.typ, aq.taskID, aq.companyID, limit, offset, aq.sort, filter)
 			}
 		}
 	case aq.unassigned:
-		total, err = as.CountUnassigned(aq.typ, filter)
+		total, err = as.CountUnassignedCtx(ctx, aq.typ, filter)
 		if err == nil && offset < total {
-			assets, err = as.QueryUnassignedSorted(aq.typ, limit, offset, aq.sort, filter)
+			assets, err = as.QueryUnassignedSortedCtx(ctx, aq.typ, limit, offset, aq.sort, filter)
 		}
 	case aq.companyID > 0:
-		total, err = as.CountByCompany(aq.companyID, aq.typ, filter)
+		total, err = as.CountByCompanyCtx(ctx, aq.companyID, aq.typ, filter)
 		if err == nil && offset < total {
-			assets, err = as.QueryByCompanySorted(aq.companyID, aq.typ, limit, offset, aq.sort, filter)
+			assets, err = as.QueryByCompanySortedCtx(ctx, aq.companyID, aq.typ, limit, offset, aq.sort, filter)
 		}
 	case aq.taskID > 0:
-		total, err = as.CountByTask(aq.taskID, aq.typ, filter)
+		total, err = as.CountByTaskCtx(ctx, aq.taskID, aq.typ, filter)
 		if err == nil && offset < total {
-			assets, err = as.QueryByTaskSorted(aq.taskID, aq.typ, limit, offset, aq.sort, filter)
+			assets, err = as.QueryByTaskSortedCtx(ctx, aq.taskID, aq.typ, limit, offset, aq.sort, filter)
 		}
 	default:
 		if aq.typ == "" {
 			aq.typ = "root_domain"
 		}
-		total, err = as.CountByType(aq.typ, filter)
+		total, err = as.CountByTypeCtx(ctx, aq.typ, filter)
 		if err == nil && offset < total {
-			assets, err = as.QueryByTypeSorted(aq.typ, limit, offset, aq.sort, filter)
+			assets, err = as.QueryByTypeSortedCtx(ctx, aq.typ, limit, offset, aq.sort, filter)
 		}
 	}
 	if err == nil && len(assets) > 0 {
-		err = as.AttachAssetPriorities(assets)
+		err = as.AttachAssetPrioritiesCtx(ctx, assets)
 	}
 	return assets, total, err
 }
@@ -573,7 +574,7 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "offset_limit_exceeded")
 		return
 	}
-	assets, total, err := queryAssetList(as, aq, limit, offset)
+	assets, total, err := queryAssetList(r.Context(), as, aq, limit, offset)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -622,7 +623,7 @@ func (s *Server) exportAssetsLegacy(w http.ResponseWriter, r *http.Request) {
 		s.exportAssetsXLSX(w, r, as, aq)
 		return
 	}
-	firstPage, total, err := queryAssetList(as, aq, assetExportPageSize, 0)
+	firstPage, total, err := queryAssetList(r.Context(), as, aq, assetExportPageSize, 0)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -657,6 +658,9 @@ func (s *Server) exportAssetsLegacy(w http.ResponseWriter, r *http.Request) {
 	firstJSON := true
 	page := firstPage
 	for offset := 0; offset < assetExportMaxRows; offset += assetExportPageSize {
+		if r.Context().Err() != nil {
+			break
+		}
 		for _, a := range page {
 			if written >= assetExportMaxRows {
 				break
@@ -679,7 +683,7 @@ func (s *Server) exportAssetsLegacy(w http.ResponseWriter, r *http.Request) {
 		if len(page) < assetExportPageSize || offset+assetExportPageSize >= total {
 			break
 		}
-		page, _, err = queryAssetList(as, aq, assetExportPageSize, offset+assetExportPageSize)
+		page, _, err = queryAssetList(r.Context(), as, aq, assetExportPageSize, offset+assetExportPageSize)
 		if err != nil {
 			break
 		}
@@ -846,7 +850,7 @@ func (s *Server) assetQualityReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	companyID, _ := strconv.ParseInt(r.URL.Query().Get("company_id"), 10, 64)
-	report, err := as.QualityReport(companyID)
+	report, err := as.QualityReportCtx(r.Context(), companyID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -942,8 +946,8 @@ func (s *Server) assetOverview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unassigned and company_id are mutually exclusive")
 		return
 	}
-	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-overview", q, 20*time.Second, func() (any, error) {
-		return as.OverviewCtx(r.Context(), companyID, unassigned)
+	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-overview", q, 20*time.Second, func(ctx context.Context) (any, error) {
+		return as.OverviewCtx(ctx, companyID, unassigned)
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -966,8 +970,8 @@ func (s *Server) assetHealth(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unassigned and company_id are mutually exclusive")
 		return
 	}
-	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-health", q, 20*time.Second, func() (any, error) {
-		return as.Health(r.Context(), companyID, unassigned)
+	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-health", q, 20*time.Second, func(ctx context.Context) (any, error) {
+		return as.Health(ctx, companyID, unassigned)
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -984,7 +988,7 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	if taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64); taskID > 0 {
-		counts, err := as.CountsByTypeForTask(taskID)
+		counts, err := as.CountsByTypeForTaskCtx(r.Context(), taskID)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -998,14 +1002,14 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unassigned and company_id are mutually exclusive")
 		return
 	}
-	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-counts", q, 20*time.Second, func() (any, error) {
+	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-counts", q, 20*time.Second, func(ctx context.Context) (any, error) {
 		if unassigned {
-			return as.CountsByTypeUnassignedCtx(r.Context())
+			return as.CountsByTypeUnassignedCtx(ctx)
 		}
 		if companyID > 0 {
-			return as.CountsByTypeForCompanyCtx(r.Context(), companyID)
+			return as.CountsByTypeForCompanyCtx(ctx, companyID)
 		}
-		return as.CountsByTypeCtx(r.Context())
+		return as.CountsByTypeCtx(ctx)
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -1035,12 +1039,12 @@ func (s *Server) assetFacets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unassigned and company_id are mutually exclusive")
 		return
 	}
-	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-facets", q, 20*time.Second, func() (any, error) {
-		facets, err := as.FacetCountsScopedCtx(r.Context(), q.Get("type"), companyID, unassigned, limit)
+	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-facets", q, 20*time.Second, func(ctx context.Context) (any, error) {
+		facets, err := as.FacetCountsScopedCtx(ctx, q.Get("type"), companyID, unassigned, limit)
 		if err != nil {
 			return nil, err
 		}
-		bands, err := as.PriorityBandCountsCtx(r.Context(), q.Get("type"), companyID, unassigned)
+		bands, err := as.PriorityBandCountsCtx(ctx, q.Get("type"), companyID, unassigned)
 		if err != nil {
 			return nil, err
 		}

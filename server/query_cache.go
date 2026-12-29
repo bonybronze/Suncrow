@@ -20,7 +20,7 @@ func (s *Server) cachedJSONRead(
 	namespace string,
 	query url.Values,
 	ttl time.Duration,
-	load func() (any, error),
+	load func(context.Context) (any, error),
 ) (any, error) {
 	identity := "anonymous"
 	if principal != nil && principal.User != nil {
@@ -30,7 +30,7 @@ func (s *Server) cachedJSONRead(
 	if s.m != nil && s.m.pg != nil {
 		value, err := s.m.pg.CurrentDataVersion(ctx)
 		if err != nil {
-			return load()
+			return load(ctx)
 		}
 		version = value
 	}
@@ -55,15 +55,37 @@ func (s *Server) cachedJSONRead(
 		}
 	}
 	s.readCacheMu.Unlock()
-	value, err := load()
-	if err != nil {
-		return nil, err
+	// Collapse concurrent misses for the same key into one loader run. The
+	// shared load is detached from the first caller's cancellation (bounded by
+	// a short timeout) so a dropped tab does not fail every other waiter.
+	flight := s.readCacheFlight.DoChan(key, func() (any, error) {
+		s.readCacheMu.Lock()
+		if entry, ok := s.readCache[key]; ok && entry.expires.After(time.Now()) {
+			s.readCacheMu.Unlock()
+			return entry.value, nil
+		}
+		s.readCacheMu.Unlock()
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		value, err := load(flightCtx)
+		if err != nil {
+			return nil, err
+		}
+		s.readCacheMu.Lock()
+		if s.readCache == nil {
+			s.readCache = map[string]queryCacheEntry{}
+		}
+		s.readCache[key] = queryCacheEntry{expires: time.Now().Add(ttl), value: value}
+		s.readCacheMu.Unlock()
+		return value, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case result := <-flight:
+		if result.Err != nil {
+			return nil, result.Err
+		}
+		return result.Val, nil
 	}
-	s.readCacheMu.Lock()
-	if s.readCache == nil {
-		s.readCache = map[string]queryCacheEntry{}
-	}
-	s.readCache[key] = queryCacheEntry{expires: now.Add(ttl), value: value}
-	s.readCacheMu.Unlock()
-	return value, nil
 }

@@ -44,7 +44,7 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 	if _, err := pg.Exec(`DELETE FROM settings WHERE key=$1`, settingAgentTrafficBinding); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { pg.SetBool(settingAgentTrafficBinding, false) })
+	t.Cleanup(func() { _ = s.m.SetAgentTrafficBindingEnabled(false) })
 	if s.settingsPayload()[settingAgentTrafficBinding] != false {
 		t.Fatal("missing setting must default off")
 	}
@@ -272,10 +272,13 @@ func TestFindingWorkflowReporterBindsBeforeWritingReport(t *testing.T) {
 	s, f, request := trafficEvidenceServer(t)
 	pg := s.m.pg
 	ctx := context.Background()
-	if err := pg.SetBool(settingAgentTrafficBinding, true); err != nil {
+	if err := s.m.SetAgentTrafficBindingEnabled(true); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { pg.SetBool(settingAgentTrafficBinding, false); s.m.SetTrafficEnabled(false) })
+	t.Cleanup(func() {
+		_ = s.m.SetAgentTrafficBindingEnabled(false)
+		_ = s.m.SetTrafficEnabled(false)
+	})
 	if err := s.m.SetTrafficEnabled(true); err != nil {
 		t.Fatal(err)
 	}

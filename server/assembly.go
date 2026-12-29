@@ -346,8 +346,18 @@ func seedPrompts(pg *db.DB) {
 // flag and, if kept, wrapped so the model sees the DB-overridden description/schema
 // and default params get injected. MCP/skill/host tools have no row and pass through.
 func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
-	agent.SetFindingTrafficBindingEnabled(func() bool { return pg.GetBool(settingAgentTrafficBinding, false) })
-	agent.SetTrafficCaptureEnabled(func() bool { return pg.GetBool(settingTrafficCapture, false) })
+	wireToolsWithSettings(pg, domainReg,
+		func() bool { return pg.GetBool(settingAgentTrafficBinding, false) },
+		func() bool { return pg.GetBool(settingTrafficCapture, false) })
+}
+
+// wireToolsWithSettings is wireTools with the two runtime switches supplied by
+// the caller. The server passes the Manager's in-memory mirrors so tool assembly
+// and finding writes do not query settings on every call; tests keep the
+// DB-backed defaults through wireTools.
+func wireToolsWithSettings(pg *db.DB, domainReg map[string]actool.CoreTool, trafficBindingEnabled, trafficCaptureEnabled func() bool) {
+	agent.SetFindingTrafficBindingEnabled(trafficBindingEnabled)
+	agent.SetTrafficCaptureEnabled(trafficCaptureEnabled)
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).
 	// No startup prune: rows we didn't seed are left alone so future user-defined
 	// custom tools (system=false, added via the UI) survive restarts.

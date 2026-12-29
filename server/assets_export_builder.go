@@ -63,11 +63,14 @@ func (s *Server) writeExternalAssetsCSV(
 	if err := writer.Write(externalCSVHeader()); err != nil {
 		return 0, 0, err
 	}
-	page, total, err := queryAssetList(as, aq, assetExportPageSize, 0)
+	page, total, err := queryAssetList(ctx, as, aq, assetExportPageSize, 0)
 	if err != nil {
 		return 0, 0, err
 	}
 	for offset := 0; written < limit; offset += assetExportPageSize {
+		if err := ctx.Err(); err != nil {
+			return total, written, err
+		}
 		if len(page) == 0 {
 			break
 		}
@@ -96,7 +99,7 @@ func (s *Server) writeExternalAssetsCSV(
 		if err := progress(written, total); err != nil {
 			return total, written, err
 		}
-		page, _, err = queryAssetList(as, aq, assetExportPageSize, offset+assetExportPageSize)
+		page, _, err = queryAssetList(ctx, as, aq, assetExportPageSize, offset+assetExportPageSize)
 		if err != nil {
 			return total, written, err
 		}
@@ -161,7 +164,7 @@ func (s *Server) buildAssetsExport(
 		for i, sheet := range sheets {
 			query := aq
 			query.typ = sheet.Type
-			_, totals[i], err = queryAssetList(as, query, 1, 0)
+			_, totals[i], err = queryAssetList(ctx, as, query, 1, 0)
 			if err != nil {
 				return nil, "", "", meta, err
 			}
@@ -205,12 +208,15 @@ func (s *Server) buildAssetsExport(
 		}
 		var buf bytes.Buffer
 		_, _ = buf.WriteString("[")
-		page, total, err := queryAssetList(as, aq, assetExportPageSize, 0)
+		page, total, err := queryAssetList(ctx, as, aq, assetExportPageSize, 0)
 		if err != nil {
 			return nil, "", "", meta, err
 		}
 		written := 0
 		for offset := 0; written < assetExportMaxRows; offset += assetExportPageSize {
+			if err := ctx.Err(); err != nil {
+				return nil, "", "", meta, err
+			}
 			if len(page) == 0 {
 				break
 			}
@@ -241,7 +247,7 @@ func (s *Server) buildAssetsExport(
 			if err := progress(written, total); err != nil {
 				return nil, "", "", meta, err
 			}
-			page, _, err = queryAssetList(as, aq, assetExportPageSize, offset+assetExportPageSize)
+			page, _, err = queryAssetList(ctx, as, aq, assetExportPageSize, offset+assetExportPageSize)
 			if err != nil {
 				return nil, "", "", meta, err
 			}
@@ -279,7 +285,7 @@ func (s *Server) buildAssetsExport(
 		for _, sheet := range sheets {
 			query := aq
 			query.typ = sheet.Type
-			_, total, err := queryAssetList(as, query, 1, 0)
+			_, total, err := queryAssetList(ctx, as, query, 1, 0)
 			if err != nil {
 				return nil, "", "", meta, err
 			}
@@ -320,7 +326,7 @@ func (s *Server) buildAssetsExport(
 		for _, sheet := range sheets {
 			query := aq
 			query.typ = sheet.Type
-			page, total, err := queryAssetList(as, query, assetExportPageSize, 0)
+			page, total, err := queryAssetList(ctx, as, query, assetExportPageSize, 0)
 			if err != nil {
 				return nil, "", "", meta, err
 			}
@@ -344,6 +350,9 @@ func (s *Server) buildAssetsExport(
 			rowNumber := 2
 			rowIndex := 0
 			for offset := 0; written < assetExportXLSXMaxRows; offset += assetExportPageSize {
+				if err := ctx.Err(); err != nil {
+					return nil, "", "", meta, err
+				}
 				if len(page) == 0 {
 					break
 				}
@@ -375,7 +384,7 @@ func (s *Server) buildAssetsExport(
 				if err := progress(written, meta.TotalCount); err != nil {
 					return nil, "", "", meta, err
 				}
-				page, _, err = queryAssetList(as, query, assetExportPageSize, offset+assetExportPageSize)
+				page, _, err = queryAssetList(ctx, as, query, assetExportPageSize, offset+assetExportPageSize)
 				if err != nil {
 					return nil, "", "", meta, err
 				}

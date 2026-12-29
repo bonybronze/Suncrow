@@ -1,6 +1,9 @@
 package db
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 // AssetQualityReport is the compact "why are rows hidden" summary the assets
 // page shows above the table.
@@ -18,6 +21,11 @@ func (s *AssetStore) QueryByQuality(quality, typ string, limit, offset int, comp
 // QueryByQualitySorted is QueryByQuality with a validated sort order and
 // optional orthogonal filter.
 func (s *AssetStore) QueryByQualitySorted(quality, typ string, limit, offset int, companyID, taskID int64, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
+	return s.QueryByQualitySortedCtx(context.Background(), quality, typ, limit, offset, companyID, taskID, sort, filters...)
+}
+
+// QueryByQualitySortedCtx is QueryByQualitySorted with request cancellation.
+func (s *AssetStore) QueryByQualitySortedCtx(ctx context.Context, quality, typ string, limit, offset int, companyID, taskID int64, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
 	filter := firstAssetListFilter(filters)
 	if quality != AssetQualityOK && quality != AssetQualitySuspicious {
 		return nil, fmt.Errorf("invalid asset quality %q", quality)
@@ -44,7 +52,7 @@ func (s *AssetStore) QueryByQualitySorted(quality, typ string, limit, offset int
 	}
 	where = filter.appendWhere(where, &args)
 	q := assetSelectCols + assetPriorityJoin(sort, filter) + " WHERE " + where + pageClauseSorted(&args, limit, offset, sort)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -54,6 +62,11 @@ func (s *AssetStore) QueryByQualitySorted(quality, typ string, limit, offset int
 
 // CountByQuality counts one quality bucket for pagination.
 func (s *AssetStore) CountByQuality(quality, typ string, companyID, taskID int64, filters ...AssetListFilter) (int, error) {
+	return s.CountByQualityCtx(context.Background(), quality, typ, companyID, taskID, filters...)
+}
+
+// CountByQualityCtx is CountByQuality with request cancellation.
+func (s *AssetStore) CountByQualityCtx(ctx context.Context, quality, typ string, companyID, taskID int64, filters ...AssetListFilter) (int, error) {
 	filter := firstAssetListFilter(filters)
 	if quality != AssetQualityOK && quality != AssetQualitySuspicious {
 		return 0, fmt.Errorf("invalid asset quality %q", quality)
@@ -74,7 +87,7 @@ func (s *AssetStore) CountByQuality(quality, typ string, companyID, taskID int64
 	}
 	where = filter.appendWhere(where, &args)
 	var n int
-	err := s.db.QueryRow("SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
 	return n, err
 }
 
@@ -82,13 +95,18 @@ func (s *AssetStore) CountByQuality(quality, typ string, companyID, taskID int64
 // A positive companyID narrows the report to that company so the banner and
 // the review drawer agree with the company-filtered asset list.
 func (s *AssetStore) QualityReport(companyID int64) (*AssetQualityReport, error) {
+	return s.QualityReportCtx(context.Background(), companyID)
+}
+
+// QualityReportCtx is QualityReport with request cancellation.
+func (s *AssetStore) QualityReportCtx(ctx context.Context, companyID int64) (*AssetQualityReport, error) {
 	args := []any{}
 	where := "WHERE quality = 'suspicious'"
 	if companyID > 0 {
 		args = append(args, companyID)
 		where += " AND company_id = $1"
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT COALESCE(NULLIF(quality_reason,''),'unspecified'), COUNT(*)
 FROM assets
 `+where+`

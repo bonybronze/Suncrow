@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -332,6 +333,10 @@ RETURNING id`, taskID, assetID).Scan(&detachedID)
 }
 
 func (s *AssetStore) hydrateTaskAssetSources(taskID int64, assets []*Asset) error {
+	return s.hydrateTaskAssetSourcesCtx(context.Background(), taskID, assets)
+}
+
+func (s *AssetStore) hydrateTaskAssetSourcesCtx(ctx context.Context, taskID int64, assets []*Asset) error {
 	if len(assets) == 0 {
 		return nil
 	}
@@ -341,7 +346,7 @@ func (s *AssetStore) hydrateTaskAssetSources(taskID int64, assets []*Asset) erro
 		ids = append(ids, asset.ID)
 		byID[asset.ID] = asset
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT asset_id, source, source_summary, source_node_id
 FROM task_asset_links
 WHERE task_id=$1 AND asset_id=ANY($2::bigint[])`, taskID, ids)

@@ -59,7 +59,6 @@ export function TaskSandboxCard({ taskId, terminal = false }: { taskId: string; 
     setStatus(null);
     setLoadError(null);
     setAction(null);
-    void load(false);
     void load(true);
     if (terminal) return;
     return setVisibleInterval(() => load(true), 8000);
