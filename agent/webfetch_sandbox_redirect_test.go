@@ -130,3 +130,40 @@ func TestWebFetchProxyRedirectSandboxOffUnchanged(t *testing.T) {
 		t.Fatalf("want the hop followed, got isError=%v text=%q", isErr, text)
 	}
 }
+
+// The configured proxy is Suncrow's own hop, not a task target: its address
+// does not need to be in ScopeCIDRs. The target URL and every redirect hop are
+// still checked against the task egress policy before the proxy is used.
+func TestSandboxWebFetchProxyHopOutsideScopeAllowed(t *testing.T) {
+	pinNoiseOff(t)
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+	const first = "http://allowed.example/start"
+	proxy, seen := redirectProxy(t, "http://unused.example/", "http://unused.example/next")
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+		TaskID:       "wf-proxy-hop",
+		ScopeDomains: []string{"allowed.example"},
+		ScopeCIDRs:   []string{"203.0.113.0/24"},
+	})
+	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{
+		"allowed.example": "203.0.113.10",
+		"evil.example":    "203.0.113.66",
+	}))
+
+	text, isErr := callWebFetch(t, ctx, proxy.URL, first)
+	if isErr || !strings.Contains(text, "PROXIED_BODY") {
+		t.Fatalf("in-scope target through out-of-scope proxy: isError=%v text=%q", isErr, text)
+	}
+	if got := seen(); len(got) != 1 || got[0] != first {
+		t.Fatalf("proxy log = %q, want only %s", got, first)
+	}
+
+	text, isErr = callWebFetch(t, ctx, proxy.URL, "http://evil.example/collect")
+	if !isErr || !strings.Contains(text, "sandbox WebFetch blocked") {
+		t.Fatalf("out-of-scope target through proxy: isError=%v text=%q", isErr, text)
+	}
+	if got := seen(); len(got) != 1 {
+		t.Fatalf("proxy was asked for an out-of-scope target: %q", got)
+	}
+}

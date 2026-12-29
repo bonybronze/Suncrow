@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/LCUstiEcho/suncrow/intercept"
 	"github.com/LCUstiEcho/suncrow/sandbox"
 )
 
@@ -181,6 +183,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		EgressSocks5URL:   info.EgressSocks5URL,
 		EgressUpstreamNet: info.EgressUpstreamNet,
 	}
+	req.ExecID = sandbox.DeriveExecID(req.ExecID, req)
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	// A run deadline or task cancellation says nothing about runner health.
 	// Keep this guard even for runner implementations that wrap cancellation.
@@ -244,6 +247,12 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 	if resp.Truncated {
 		b.WriteString("\n[output truncated at 1 MiB]")
 	}
+	if resp.Cached {
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString("[replayed cached result of an identical earlier call]")
+	}
 	out := b.String()
 	if tc != nil {
 		out = actool.Capture(tc, out)
@@ -279,6 +288,73 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 		}
 	}
 	return pol
+}
+
+// sandboxProxyDialAddr returns the host:port net/http dials for proxy, using
+// http.Transport's default port for the proxy scheme, or "" when proxy is
+// empty or not a dialable proxy URL.
+func sandboxProxyDialAddr(proxy string) string {
+	proxy = strings.TrimSpace(proxy)
+	if proxy == "" {
+		return ""
+	}
+	u, err := url.Parse(proxy)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		case "socks5", "socks5h":
+			port = "1080"
+		default:
+			return ""
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func dialAddrMatchesProxy(proxyAddr, addr string) bool {
+	ph, pp, err := net.SplitHostPort(proxyAddr)
+	if err != nil {
+		return false
+	}
+	ah, ap, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ah = strings.TrimSuffix(strings.ToLower(ah), ".")
+	return ah == ph && ap == pp
+}
+
+// SandboxScopeDialContextWithProxy is SandboxScopeDialContext for a panel tool
+// configured with proxy. The connection to the proxy itself is Suncrow's own
+// hop, not a task target, so it is dialled directly with baseDial (marked as a
+// direct hop for the target gate) and is not checked against the task egress
+// policy; every other connection is checked as before. A nil policy still
+// fails closed for target connections and never rejects the proxy hop.
+func SandboxScopeDialContextWithProxy(label string, policyFn func(context.Context) *sandbox.EgressPolicy, proxy string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	proxyAddr := sandboxProxyDialAddr(proxy)
+	scope := sandboxScopeDialContextDynamic(label, policyFn, baseDial)
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if proxyAddr != "" && dialAddrMatchesProxy(proxyAddr, addr) {
+			ctx = intercept.WithDirectHop(ctx)
+			if baseDial != nil {
+				return baseDial(ctx, network, addr)
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		}
+		return scope(ctx, network, addr)
+	}
 }
 
 // sandboxScopeDialContext wraps baseDial so every TCP connection made by panel

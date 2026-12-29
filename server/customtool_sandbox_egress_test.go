@@ -117,23 +117,36 @@ func TestSandboxHTTPToolRefusesRedirectOutOfScope(t *testing.T) {
 	}
 }
 
-// A proxy configured on the tool is a connection the panel opens too: a proxy
-// outside the scope is not dialed, even for an in-scope target.
-func TestSandboxHTTPToolRefusesOutOfScopeProxy(t *testing.T) {
+// A proxy configured on the tool is Suncrow's own hop, not a task target: its
+// address is dialled without being checked against the task scope CIDRs. The
+// target URL is still checked before the proxy is used.
+func TestSandboxHTTPToolProxyHopOutsideScopeAllowed(t *testing.T) {
 	sandboxRequired(t)
 	target, targetHits := canaryServer(t, "127.0.0.1", nil)
 	proxy, proxyHits := canaryServer(t, "127.0.0.2", nil)
 	ctx := sandboxCtx(nil, []string{"127.0.0.1/32"})
 
 	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": target.URL + "/", "proxy": proxy.URL})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
-		t.Fatalf("out-of-scope proxy not refused: isError=%v text=%q", res.IsError, res.Flatten())
+	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") {
+		t.Fatalf("in-scope target through out-of-scope proxy: isError=%v text=%q", res.IsError, res.Flatten())
 	}
-	if n := proxyHits.Load(); n != 0 {
-		t.Fatalf("out-of-scope proxy received %d request(s)", n)
+	if n := proxyHits.Load(); n != 1 {
+		t.Fatalf("proxy received %d request(s), want 1", n)
 	}
 	if n := targetHits.Load(); n != 0 {
 		t.Fatalf("target received %d request(s) around the proxy", n)
+	}
+
+	outside, outsideHits := canaryServer(t, "127.0.0.2", nil)
+	res = runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": outside.URL + "/secret", "proxy": proxy.URL})
+	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
+		t.Fatalf("out-of-scope target through proxy not refused: isError=%v text=%q", res.IsError, res.Flatten())
+	}
+	if n := outsideHits.Load(); n != 0 {
+		t.Fatalf("out-of-scope target received %d request(s)", n)
+	}
+	if n := proxyHits.Load(); n != 1 {
+		t.Fatalf("proxy received %d request(s) for a refused target, want 1", n)
 	}
 }
 

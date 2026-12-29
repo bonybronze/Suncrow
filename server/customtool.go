@@ -761,14 +761,13 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// on it is a target, as a proxy named on a Bash command line is, and the
 	// dial is checked again (httpToolTransport). Gate off, it is not checked,
 	// like the tool URL itself, which may name a loopback or private address
-	// in that mode. In required mode the sandbox policy checks the proxy dial.
-	if sbPolicy == nil {
-		if proxy := s.toolOwnProxy(spec); proxy != "" {
-			// The proxy is a direct hop: Suncrow dials it itself, so its pin binds
-			// the addresses the approval resolved, not the name alone.
-			if res := intercept.GateRenderedURL(intercept.WithDirectHop(ctx), key, gateProxyURL(proxy)); res.Code != "" {
-				return actool.Errorf(guard.TargetBlockMessage(res)), nil
-			}
+	// in that mode. In required mode the sandbox policy checks the target, not
+	// the proxy hop (SandboxScopeDialContextWithProxy).
+	if proxy := s.toolOwnProxy(spec); proxy != "" {
+		// The proxy is a direct hop: Suncrow dials it itself, so its pin binds
+		// the addresses the approval resolved, not the name alone.
+		if res := intercept.GateRenderedURL(intercept.WithDirectHop(ctx), key, gateProxyURL(proxy)); res.Code != "" {
+			return actool.Errorf(guard.TargetBlockMessage(res)), nil
 		}
 	}
 	if err := intercept.CheckStatefulTool(ctx, key, nil, rawURL, method); err != nil {
@@ -805,7 +804,8 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	var base http.RoundTripper = http.DefaultTransport
 	tr := s.httpToolTransport(ctx, key, spec)
 	if sbPolicy != nil {
-		tr = sandboxHTTPTransport(tr, policyFn)
+		proxyStr, _ := s.httpProxyURLForTask(ctx, spec)
+		tr = sandboxHTTPTransportForProxy(tr, policyFn, proxyStr)
 	}
 	if tr != nil {
 		base = tr
@@ -971,6 +971,10 @@ func sandboxRedirectCheck(policy func(context.Context) *sandbox.EgressPolicy, ch
 // resolved on every dial, like the redirect check, so a scope change while the
 // call is in flight is enforced on the next connection.
 func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sandbox.EgressPolicy) *http.Transport {
+	return sandboxHTTPTransportForProxy(tr, policy, "")
+}
+
+func sandboxHTTPTransportForProxy(tr *http.Transport, policy func(context.Context) *sandbox.EgressPolicy, proxy string) *http.Transport {
 	if tr == nil {
 		base, ok := http.DefaultTransport.(*http.Transport)
 		if !ok {
@@ -981,13 +985,7 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 	}
 	tr.DisableKeepAlives = true
 	baseDial := tr.DialContext
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		pol := policy(ctx)
-		if pol == nil {
-			return nil, errors.New("sandbox http tool blocked: missing task egress policy")
-		}
-		return agent.SandboxScopeDialContext("http tool", pol, baseDial)(ctx, network, addr)
-	}
+	tr.DialContext = agent.SandboxScopeDialContextWithProxy("http tool", policy, proxy, baseDial)
 	return tr
 }
 
@@ -995,10 +993,10 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 // (http.DefaultTransport). A call through a proxy keeps httpProxyTransport: it
 // dials the proxy, which makes the connection to the target. A direct call in
 // a gated scope connects through the pinned dialer, to addresses a pin covers;
-// so does the tool's own proxy outside required mode.
+// so does the tool's own proxy.
 func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) *http.Transport {
 	if tr := s.httpProxyTransportForTask(ctx, spec); tr != nil {
-		if intercept.GateOn(ctx) && !agent.SandboxRequired() && s.toolOwnProxy(spec) != "" {
+		if intercept.GateOn(ctx) && s.toolOwnProxy(spec) != "" {
 			// The proxy hop is direct: the dial resolves and pins its addresses,
 			// so a proxy name that later answers another address is refused.
 			tr.DialContext = intercept.PinnedDialerDirect(key)
@@ -1028,9 +1026,8 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 	return s.httpProxyTransportForTask(context.Background(), spec)
 }
 
-func (s *Server) httpProxyTransportForTask(ctx context.Context, spec httpExec) *http.Transport {
-	proxyStr := proxyURLString(spec.Proxy)
-	var caFile string
+func (s *Server) httpProxyURLForTask(ctx context.Context, spec httpExec) (proxyStr, caFile string) {
+	proxyStr = proxyURLString(spec.Proxy)
 	if spec.UseRecordingProxy {
 		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
 			proxyStr = proxyURLString(tr.ProxyAddr())
@@ -1038,9 +1035,6 @@ func (s *Server) httpProxyTransportForTask(ctx context.Context, spec httpExec) *
 		} else if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
 			proxyStr = addr
 		}
-	}
-	if proxyStr == "" {
-		return nil
 	}
 	// The recording proxy carries a signed task attribution so traffic from a
 	// WebFetch/custom HTTP call can support that task's coverage ledger. Do not
@@ -1050,6 +1044,14 @@ func (s *Server) httpProxyTransportForTask(ctx context.Context, spec httpExec) *
 		if taskID := agent.RecordingProxyTaskID(ctx, nil); taskID != "" {
 			proxyStr = agent.RecordingProxyTaskURLFor(proxyStr, taskID, false)
 		}
+	}
+	return proxyStr, caFile
+}
+
+func (s *Server) httpProxyTransportForTask(ctx context.Context, spec httpExec) *http.Transport {
+	proxyStr, caFile := s.httpProxyURLForTask(ctx, spec)
+	if proxyStr == "" {
+		return nil
 	}
 	pu, err := url.Parse(proxyStr)
 	if err != nil {

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -186,16 +187,49 @@ func (w *workRoot) MkdirAll(p string, perm fs.FileMode) error {
 	return w.Root.MkdirAll(p, perm)
 }
 
-func (w *workRoot) readDir(p string) ([]fs.DirEntry, error) {
+func (w *workRoot) readDirLimited(p string, max int) ([]fs.DirEntry, bool, error) {
 	if w.files != nil {
-		return w.files.ReadDir(w.ctx, w.remotePath(p))
+		entries, err := w.files.ReadDir(w.ctx, w.remotePath(p))
+		if err != nil {
+			return nil, false, err
+		}
+		if len(entries) > max {
+			return entries[:max], true, nil
+		}
+		return entries, false, nil
 	}
-	return fs.ReadDir(w.FS(), filepath.ToSlash(p))
+	f, err := w.Open(p)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !fi.IsDir() {
+		return nil, false, errors.New("not a directory")
+	}
+	entries, err := f.ReadDir(max + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, false, err
+	}
+	if len(entries) > max {
+		return entries[:max], true, nil
+	}
+	return entries, false, nil
+}
+
+func (w *workRoot) contextErr() error {
+	if w == nil || w.ctx == nil {
+		return nil
+	}
+	return w.ctx.Err()
 }
 
 func (w *workRoot) walkDir(p string, fn fs.WalkDirFunc) error {
-	if w.files == nil {
-		return fs.WalkDir(w.FS(), filepath.ToSlash(p), fn)
+	if err := w.contextErr(); err != nil {
+		return err
 	}
 	info, err := w.Lstat(p)
 	if err != nil {
@@ -208,19 +242,29 @@ func (w *workRoot) walkDir(p string, fn fs.WalkDirFunc) error {
 	if !entry.IsDir() {
 		return nil
 	}
-	entries, err := w.readDir(p)
+	if err := w.contextErr(); err != nil {
+		return err
+	}
+	entries, tooMany, err := w.readDirLimited(p, sandbox.TaskFSMaxDirEntries)
 	if err != nil {
 		return err
 	}
+	if tooMany {
+		return fmt.Errorf("directory %s has more than %d entries", p, sandbox.TaskFSMaxDirEntries)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, child := range entries {
+		if err := w.contextErr(); err != nil {
+			return err
+		}
 		next := path.Join(p, child.Name())
-		if !child.IsDir() {
-			if err := fn(next, child, nil); err != nil {
+		if child.IsDir() {
+			if err := w.walkDir(next, fn); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := w.walkDir(next, fn); err != nil {
+		if err := fn(next, child, nil); err != nil {
 			return err
 		}
 	}
@@ -291,7 +335,11 @@ func openWorkRootForTask(
 	ctx context.Context, base, dir string, taskID int64, files sandbox.TaskFS, remote bool,
 ) (*workRoot, error) {
 	if !remote {
-		return openWorkRoot(base, dir)
+		w, err := openWorkRoot(base, dir)
+		if err == nil && ctx != nil {
+			w.ctx = ctx
+		}
+		return w, err
 	}
 	if files == nil {
 		return nil, errors.New("remote task has no TaskFS; refusing to fall back to the panel workspace")
@@ -362,17 +410,38 @@ func (w *workRoot) refuse(p string) actool.Result {
 	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. File tools only reach paths inside it (a symlink that leads out of it is refused too). To read a file elsewhere that your shell may access, use Bash.", p, w.dir))
 }
 
-// readFile reads a regular file inside the root. A file with more than one hard
-// link is refused: a link made in the working directory to a file outside it would
-// otherwise be read with the server's rights.
+// readFile reads a regular file inside the root (bounded by the edit ceiling).
+// A file with more than one hard link is refused: a link made in the working
+// directory to a file outside it would otherwise be read with the server's rights.
 func (w *workRoot) readFile(rel string) ([]byte, error) {
+	return w.readFileLimit(rel, confinedEditMaxBytes)
+}
+
+var errFileTooLarge = errors.New("file is too large")
+
+type limitedTaskFSReader interface {
+	ReadFileLimit(ctx context.Context, path string, maxBytes int64) ([]byte, error)
+}
+
+func (w *workRoot) readFileLimit(rel string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = confinedReadMaxBytes
+	}
 	if w.files != nil {
+		if limited, ok := w.files.(limitedTaskFSReader); ok {
+			return limited.ReadFileLimit(w.ctx, w.remotePath(rel), maxBytes)
+		}
 		return w.files.ReadFile(w.ctx, w.remotePath(rel))
 	}
-	if fi, err := w.Stat(rel); err != nil {
+	fi, err := w.Stat(rel)
+	if err != nil {
 		return nil, err
-	} else if !fi.Mode().IsRegular() {
+	}
+	if !fi.Mode().IsRegular() {
 		return nil, errNotRegular
+	}
+	if fi.Size() > maxBytes {
+		return nil, fmt.Errorf("%w: %s is %d bytes, exceeds limit of %d bytes", errFileTooLarge, rel, fi.Size(), maxBytes)
 	}
 	f, err := w.Open(rel)
 	if err != nil {
@@ -382,7 +451,14 @@ func (w *workRoot) readFile(rel string) ([]byte, error) {
 	if err := checkOpened(f); err != nil {
 		return nil, err
 	}
-	return io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%w: %s exceeds limit of %d bytes", errFileTooLarge, rel, maxBytes)
+	}
+	return data, nil
 }
 
 // writeFile replaces the contents of rel, creating it when missing. The checks run
@@ -434,6 +510,15 @@ const confinedMaxLineLen = 2000
 // confinedReadOutputBonus mirrors the SDK Read tool's extra output budget.
 const confinedReadOutputBonus = 1000
 
+const (
+	confinedReadMaxBytes     = 8 << 20
+	confinedEditMaxBytes     = sandbox.TaskFSMaxWriteBytes
+	confinedGrepFileMaxBytes = 4 << 20
+	confinedGrepTotalBytes   = 32 << 20
+	confinedMaxGrepFiles     = 10000
+	confinedMaxGlobMatches   = 10000
+)
+
 func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	var in struct {
 		FilePath string `json:"file_path"`
@@ -454,41 +539,126 @@ func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	if info.IsDir() {
 		return actool.Errorf(fmt.Sprintf("Error: %s is a directory, not a file. Use LS or Glob to list its contents.", in.FilePath)), nil
 	}
-	data, err := w.readFile(rel)
-	if err != nil {
-		return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
-	}
-	if isBinaryData(data) {
-		return actool.Text(fmt.Sprintf("[binary file %s not shown — %d bytes]", in.FilePath, len(data))), nil
-	}
-	lines := strings.Split(string(data), "\n")
 	start := 0
 	if in.Offset > 0 {
 		start = in.Offset - 1
-	}
-	if start > len(lines) {
-		start = len(lines)
 	}
 	limit := in.Limit
 	if limit <= 0 {
 		limit = 2000
 	}
-	end := min(start+limit, len(lines))
-	var b strings.Builder
-	for i := start; i < end; i++ {
-		line := lines[i]
-		if len(line) > confinedMaxLineLen {
-			line = line[:confinedMaxLineLen] + "… [line truncated]"
+	if info.Size() == 0 {
+		return actool.Text("(file is empty)"), nil
+	}
+	var reader *bufio.Reader
+	if w.files != nil {
+		data, err := w.readFileLimit(rel, confinedReadMaxBytes)
+		if err != nil {
+			return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
 		}
-		fmt.Fprintf(&b, "%6d\t%s\n", i+1, line)
+		if isBinaryData(data) {
+			return actool.Text(fmt.Sprintf("[binary file %s not shown — %d bytes]", in.FilePath, len(data))), nil
+		}
+		reader = bufio.NewReader(bytes.NewReader(data))
+	} else {
+		if info.Size() > confinedReadMaxBytes {
+			return actool.Errorf(fmt.Sprintf("Error reading %s: %v: %s is %d bytes, exceeds limit of %d bytes", in.FilePath, errFileTooLarge, in.FilePath, info.Size(), confinedReadMaxBytes)), nil
+		}
+		f, err := w.Open(rel)
+		if err != nil {
+			return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
+		}
+		defer f.Close()
+		if err := checkOpened(f); err != nil {
+			return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
+		}
+		prefix := make([]byte, min(8000, int(info.Size())))
+		n, err := io.ReadFull(f, prefix)
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
+		}
+		if isBinaryData(prefix[:n]) {
+			return actool.Text(fmt.Sprintf("[binary file %s not shown — %d bytes]", in.FilePath, info.Size())), nil
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
+		}
+		reader = bufio.NewReaderSize(f, 64*1024)
+	}
+	outLimit := actool.MaxOutput(tc) + confinedReadOutputBonus
+	var b strings.Builder
+	lineNo := 0
+	selected := 0
+	for selected < limit {
+		if err := w.contextErr(); err != nil {
+			return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
+		}
+		line, truncated, ok, err := readLineBounded(reader, confinedMaxLineLen)
+		if err != nil {
+			return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
+		}
+		if !ok {
+			break
+		}
+		if lineNo >= start {
+			if truncated {
+				line += "… [line truncated]"
+			}
+			fmt.Fprintf(&b, "%6d\t%s\n", lineNo+1, line)
+			selected++
+			if b.Len() >= outLimit+confinedMaxLineLen {
+				break
+			}
+		}
+		lineNo++
 	}
 	if b.Len() == 0 {
-		if len(data) == 0 {
-			return actool.Text("(file is empty)"), nil
-		}
 		return actool.Text("(no lines in the requested range)"), nil
 	}
 	return actool.Text(confinedReadCapture(tc, b.String(), start)), nil
+}
+
+// readLineBounded reads one line up to max bytes, draining the remainder of an
+// overlong line from r without allocating it.
+func readLineBounded(r *bufio.Reader, max int) (string, bool, bool, error) {
+	var buf []byte
+	truncated := false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if len(chunk) > 0 {
+			hadNL := chunk[len(chunk)-1] == '\n'
+			content := chunk
+			if hadNL {
+				content = content[:len(content)-1]
+			}
+			if !truncated {
+				room := max - len(buf)
+				if len(content) > room {
+					if room > 0 {
+						buf = append(buf, content[:room]...)
+					}
+					truncated = true
+				} else {
+					buf = append(buf, content...)
+				}
+			}
+			if hadNL {
+				return string(buf), truncated, true, nil
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if len(buf) == 0 && !truncated {
+				return "", false, false, nil
+			}
+			return string(buf), truncated, true, nil
+		}
+		if err != nil {
+			return "", false, false, err
+		}
+	}
 }
 
 // confinedReadCapture bounds Read's output like the SDK tool: it cuts at a line
@@ -656,9 +826,12 @@ func runConfinedLS(w *workRoot, input json.RawMessage, tc *actool.ToolContext) (
 	if info, err := w.Stat(rel); err == nil && !info.IsDir() {
 		return actool.Errorf(fmt.Sprintf("Error listing %s: not a directory", in.Path)), nil
 	}
-	entries, err := w.readDir(rel)
+	entries, tooMany, err := w.readDirLimited(rel, sandbox.TaskFSMaxDirEntries)
 	if err != nil {
 		return actool.Errorf(fmt.Sprintf("Error listing %s: %v", in.Path, err)), nil
+	}
+	if tooMany {
+		return actool.Errorf(fmt.Sprintf("Error listing %s: directory has more than %d entries; list a narrower path", in.Path, sandbox.TaskFSMaxDirEntries)), nil
 	}
 	if len(entries) == 0 {
 		return actool.Text("(empty directory)"), nil
@@ -717,7 +890,7 @@ func runConfinedGlob(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 		mod  int64
 	}
 	var matches []match
-	_ = w.walkDir(base, func(p string, d fs.DirEntry, err error) error {
+	walkErr := w.walkDir(base, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -728,6 +901,9 @@ func runConfinedGlob(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 			return nil
 		}
 		if globMatch(in.Pattern, relUnder(base, p)) {
+			if len(matches) >= confinedMaxGlobMatches {
+				return fmt.Errorf("glob matched more than %d files; narrow the pattern", confinedMaxGlobMatches)
+			}
 			var mod int64
 			if info, e := w.Lstat(filepath.FromSlash(p)); e == nil {
 				mod = info.ModTime().UnixNano()
@@ -736,6 +912,12 @@ func runConfinedGlob(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 		}
 		return nil
 	})
+	if walkErr != nil {
+		if ctxErr := w.contextErr(); ctxErr != nil {
+			return actool.Errorf(fmt.Sprintf("Error: Glob canceled: %v", ctxErr)), nil
+		}
+		return actool.Errorf(fmt.Sprintf("Error: Glob failed: %v", walkErr)), nil
+	}
 	sort.Slice(matches, func(i, j int) bool { return matches[i].mod > matches[j].mod })
 	if len(matches) == 0 {
 		return actool.Text("No files found"), nil
@@ -836,22 +1018,53 @@ func runConfinedGrep(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	}
 	typeGlobs := grepTypeGlobs(in.Type)
 	var results []grepFileHit
-	scan := func(p, shown string) {
-		data, err := w.readFile(filepath.FromSlash(p))
-		if err != nil || isBinaryData(data) {
-			return
+	var scannedBytes int64
+	scannedFiles := 0
+	budgetHit := false
+	stopScan := errors.New("grep scan budget reached")
+	scan := func(p, shown string) error {
+		if err := w.contextErr(); err != nil {
+			return err
 		}
+		if scannedFiles >= confinedMaxGrepFiles || scannedBytes >= confinedGrepTotalBytes {
+			budgetHit = true
+			return stopScan
+		}
+		relFile := filepath.FromSlash(p)
+		info, err := w.Stat(relFile)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		scannedFiles++
+		limit := int64(confinedGrepFileMaxBytes)
+		if remaining := confinedGrepTotalBytes - scannedBytes; remaining < limit {
+			limit = remaining
+		}
+		if limit <= 0 {
+			budgetHit = true
+			return stopScan
+		}
+		if info.Size() > limit {
+			return nil
+		}
+		data, err := w.readFileLimit(relFile, limit)
+		if err != nil || isBinaryData(data) {
+			return nil
+		}
+		scannedBytes += int64(len(data))
 		if h := grepScan(data, filepath.FromSlash(shown), re, mode, showLines, in.Multiline, before, after); h != nil {
 			results = append(results, *h)
 		}
+		return nil
 	}
 	base := filepath.ToSlash(rel)
 	info, err := w.Stat(rel)
 	if err != nil {
 		return actool.Errorf(fmt.Sprintf("Error: %v", err)), nil
 	}
+	var walkErr error
 	if info.IsDir() {
-		_ = w.walkDir(base, func(p string, d fs.DirEntry, err error) error {
+		walkErr = w.walkDir(base, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
@@ -870,11 +1083,16 @@ func runConfinedGrep(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 			if len(typeGlobs) > 0 && !grepMatchAny(typeGlobs, name) {
 				return nil
 			}
-			scan(p, relUnder(base, p))
-			return nil
+			return scan(p, relUnder(base, p))
 		})
 	} else {
-		scan(base, path.Base(base))
+		walkErr = scan(base, path.Base(base))
+	}
+	if walkErr != nil && !errors.Is(walkErr, stopScan) {
+		if ctxErr := w.contextErr(); ctxErr != nil {
+			return actool.Errorf(fmt.Sprintf("Error: Grep canceled: %v", ctxErr)), nil
+		}
+		return actool.Errorf(fmt.Sprintf("Error: Grep failed: %v", walkErr)), nil
 	}
 	if len(results) == 0 {
 		return actool.Text("No matches found"), nil
@@ -907,6 +1125,9 @@ func runConfinedGrep(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	}
 	if more > 0 {
 		out += fmt.Sprintf("... [%d more result(s) — page with offset=%d, or head_limit=0 for all] ...\n", more, in.Offset+len(kept))
+	}
+	if budgetHit {
+		out += fmt.Sprintf("... [grep stopped: scanned %d file(s) or reached %d bytes] ...\n", scannedFiles, confinedGrepTotalBytes)
 	}
 	return actool.Text(w.capture(out)), nil
 }
@@ -985,6 +1206,15 @@ type grepFileHit struct {
 // grepScan is the SDK Grep's per-file scan over data already read; shown is the
 // path printed for the file.
 func grepScan(data []byte, shown string, re *regexp.Regexp, mode string, showLines, multiline bool, before, after int) *grepFileHit {
+	if len(data) == 0 {
+		return nil
+	}
+	if mode == "files_with_matches" && multiline {
+		if !re.Match(data) {
+			return nil
+		}
+		return &grepFileHit{path: shown, count: 1}
+	}
 	lines := strings.Split(string(data), "\n")
 	if n := len(lines); n > 0 && lines[n-1] == "" {
 		lines = lines[:n-1] // drop the empty element from a trailing newline
@@ -992,19 +1222,25 @@ func grepScan(data []byte, shown string, re *regexp.Regexp, mode string, showLin
 	var matches []int
 	if multiline {
 		lineStart := make([]int, len(lines))
+		lineEnd := make([]int, len(lines))
 		off := 0
 		for i, ln := range lines {
 			lineStart[i] = off
 			off += len(ln) + 1
+			lineEnd[i] = lineStart[i] + len(ln)
 		}
 		hit := make([]bool, len(lines))
+		line := 0
 		for _, loc := range re.FindAllIndex(data, -1) {
 			s, e := loc[0], loc[1]
-			for i := range lines {
-				ls, le := lineStart[i], lineStart[i]+len(lines[i])
-				if s <= le && e > ls {
-					hit[i] = true
-				}
+			for line < len(lines) && lineEnd[line] < s {
+				line++
+			}
+			if line >= len(lines) {
+				break
+			}
+			for j := line; j < len(lines) && e > lineStart[j]; j++ {
+				hit[j] = true
 			}
 		}
 		for i, h := range hit {
@@ -1015,6 +1251,9 @@ func grepScan(data []byte, shown string, re *regexp.Regexp, mode string, showLin
 	} else {
 		for i, ln := range lines {
 			if re.MatchString(ln) {
+				if mode == "files_with_matches" {
+					return &grepFileHit{path: shown, count: 1}
+				}
 				matches = append(matches, i)
 			}
 		}

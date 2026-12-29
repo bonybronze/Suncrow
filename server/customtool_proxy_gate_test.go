@@ -108,9 +108,10 @@ func TestCustomHTTPOwnProxyGateOffUnchanged(t *testing.T) {
 	}
 }
 
-// SUNCROW_SANDBOX=required with the gate on: the proxy is checked by the sandbox
-// egress policy only, as on c03939c1. A proxy inside the sandbox scope and
-// never approved in the gate is dialled, and no gate request opens on it.
+// SUNCROW_SANDBOX=required with the gate on: the target URL is checked by the
+// sandbox egress policy and the tool's own proxy is checked by the target gate
+// as a direct hop (an approval request opens on it). Once approved, the proxy
+// is dialled even though its address is not in ScopeCIDRs.
 func TestSandboxHTTPToolGatedProxyUnchanged(t *testing.T) {
 	g := newGateServer(t)
 	on := true
@@ -123,19 +124,19 @@ func TestSandboxHTTPToolGatedProxyUnchanged(t *testing.T) {
 	call := func(exec map[string]any) (string, bool) {
 		tool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy", Kind: "http", Exec: execJSON(t, exec)})
 		ctx := agent.WithSandboxRunInfo(gatedCtx(task, 0), agent.SandboxRunInfo{
-			TaskID: task.ID, ScopeCIDRs: []string{"127.0.0.1/32", "127.0.0.2/32"},
+			TaskID: task.ID, ScopeCIDRs: []string{"127.0.0.1/32"},
 		})
 		return callTool(t, tool, ctx, `{}`, nil)
 	}
 	direct := map[string]any{"method": "GET", "url": target.URL + "/"}
 	directTool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy", Kind: "http", Exec: execJSON(t, direct)})
 	approveTarget(t, g, task, directTool, func() (string, bool) { return call(direct) }, targetKey)
+	withProxy := map[string]any{"method": "GET", "url": target.URL + "/", "proxy": proxy.URL}
+	proxyTool := g.s.buildCustomTool(&db.Tool{Key: "probe_sb_proxy", Kind: "http", Exec: execJSON(t, withProxy)})
+	approveTarget(t, g, task, proxyTool, func() (string, bool) { return call(withProxy) }, proxyKey)
 	before := targetHits.Load()
-	out, isErr := call(map[string]any{"method": "GET", "url": target.URL + "/", "proxy": proxy.URL})
+	out, isErr := call(withProxy)
 	if isErr || !strings.Contains(out, "CANARY_BODY") || proxyHits.Load() != 1 || targetHits.Load() != before {
-		t.Fatalf("required mode, in-scope proxy: error=%v out=%q proxy hits=%d", isErr, out, proxyHits.Load())
-	}
-	if _, _, _, ok := openTargetRequest(t, g.m.pg, task.ID, proxyKey); ok {
-		t.Fatal("required mode opened a gate request on the proxy")
+		t.Fatalf("required mode, approved proxy outside CIDRs: error=%v out=%q proxy hits=%d", isErr, out, proxyHits.Load())
 	}
 }
