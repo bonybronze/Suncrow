@@ -53,10 +53,14 @@ func (d *DB) SaveSideSnapshot(ctx context.Context, s sidequestion.Snapshot) erro
 	if err = lockSideParent(ctx, tx, s.Parent); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO side_question_sessions(session_key,conversation_id,task_id,exploration_id,intent_id,run_id,version,snapshot)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(session_key) DO UPDATE SET run_id=EXCLUDED.run_id,version=EXCLUDED.version,snapshot=EXCLUDED.snapshot
+	model, err := json.Marshal(s.Model)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO side_question_sessions(session_key,conversation_id,task_id,exploration_id,intent_id,run_id,version,snapshot,snapshot_at,model)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(session_key) DO UPDATE SET run_id=EXCLUDED.run_id,version=EXCLUDED.version,snapshot=EXCLUDED.snapshot,snapshot_at=EXCLUDED.snapshot_at,model=EXCLUDED.model
 WHERE (side_question_sessions.run_id,side_question_sessions.version)<(EXCLUDED.run_id,EXCLUDED.version)`,
-		s.Parent.Key(), nullableSideID(s.Parent.ConversationID), nullableSideID(s.Parent.TaskID), nullableSideID(s.Parent.ExplorationID), nullableSideID(s.Parent.IntentID), s.RunID, s.Version, string(jsonbClean(b)))
+		s.Parent.Key(), nullableSideID(s.Parent.ConversationID), nullableSideID(s.Parent.TaskID), nullableSideID(s.Parent.ExplorationID), nullableSideID(s.Parent.IntentID), s.RunID, s.Version, string(jsonbClean(b)), s.CapturedAt, string(jsonbClean(model)))
 	if err != nil {
 		return err
 	}
@@ -75,6 +79,30 @@ func (d *DB) SideSnapshot(ctx context.Context, key string) (*sidequestion.Snapsh
 	var s sidequestion.Snapshot
 	err = json.Unmarshal(b, &s)
 	return &s, err
+}
+
+// SideSnapshotMeta returns only the session metadata used by the history poll,
+// avoiding a TOAST read and JSON decode of the (often ~100 KB) snapshot.
+func (d *DB) SideSnapshotMeta(ctx context.Context, key string) (*sidequestion.Snapshot, error) {
+	var capturedAt sql.NullTime
+	var model []byte
+	err := d.QueryRowContext(ctx, `SELECT snapshot_at, model FROM side_question_sessions WHERE session_key=$1`, key).Scan(&capturedAt, &model)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &sidequestion.Snapshot{}
+	if capturedAt.Valid {
+		out.CapturedAt = capturedAt.Time
+	}
+	if len(model) > 0 {
+		if err := json.Unmarshal(model, &out.Model); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 const sideCols = `id,ordinal,session_key,generation,client_id,question,answer,status,error,model,snapshot_at,created_at,sequence,usage,context_info,COALESCE(message_uid::text,''),COALESCE(content_version,0),COALESCE(parts,'[]'::jsonb),agent_prompt`
@@ -220,10 +248,14 @@ func (d *DB) SaveSideSnapshotTx(ctx context.Context, tx *sql.Tx, s sidequestion.
 	if err := lockSideParent(ctx, tx, s.Parent); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO side_question_sessions(session_key,conversation_id,task_id,exploration_id,intent_id,run_id,version,snapshot)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(session_key) DO UPDATE SET run_id=EXCLUDED.run_id,version=EXCLUDED.version,snapshot=EXCLUDED.snapshot
+	model, err := json.Marshal(s.Model)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO side_question_sessions(session_key,conversation_id,task_id,exploration_id,intent_id,run_id,version,snapshot,snapshot_at,model)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(session_key) DO UPDATE SET run_id=EXCLUDED.run_id,version=EXCLUDED.version,snapshot=EXCLUDED.snapshot,snapshot_at=EXCLUDED.snapshot_at,model=EXCLUDED.model
 WHERE (side_question_sessions.run_id,side_question_sessions.version)<(EXCLUDED.run_id,EXCLUDED.version)`,
-		s.Parent.Key(), nullableSideID(s.Parent.ConversationID), nullableSideID(s.Parent.TaskID), nullableSideID(s.Parent.ExplorationID), nullableSideID(s.Parent.IntentID), s.RunID, s.Version, string(jsonbClean(b)))
+		s.Parent.Key(), nullableSideID(s.Parent.ConversationID), nullableSideID(s.Parent.TaskID), nullableSideID(s.Parent.ExplorationID), nullableSideID(s.Parent.IntentID), s.RunID, s.Version, string(jsonbClean(b)), s.CapturedAt, string(jsonbClean(model)))
 	return err
 }
 

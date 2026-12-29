@@ -238,7 +238,7 @@ func (s *Server) icpDomains(companyID int64, explicit []string) ([]string, error
 SELECT DISTINCT COALESCE(NULLIF(root_domain,''), domain)
 FROM assets
 WHERE company_id=$1 AND type='root_domain'
-  AND COALESCE(quality,'ok')='ok'
+  AND quality='ok'
   AND COALESCE(NULLIF(root_domain,''), domain) <> ''
 ORDER BY 1
 LIMIT 50`, companyID)

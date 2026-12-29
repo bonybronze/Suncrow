@@ -402,7 +402,7 @@ SELECT a.id, a.type,
        a.last_seen
 FROM assets a
 JOIN asset_refs r ON r.plane = 'external' AND r.local_id = a.id
-WHERE COALESCE(a.quality, 'ok') = 'ok'
+WHERE a.quality = 'ok'
   AND r.merged_into_ref_id IS NULL
   AND r.archived_at IS NULL
   AND %s

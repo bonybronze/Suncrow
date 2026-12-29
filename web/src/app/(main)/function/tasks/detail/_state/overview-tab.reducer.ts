@@ -10,7 +10,6 @@ import { setSlice } from "@/lib/reducers/slice";
 import type {
   Finding,
   ModelTokenStat,
-  Stats,
   Task,
   TaskConstraint,
   TaskCoverageGapKind,
@@ -37,7 +36,6 @@ export type TaskCoverage = {
 /** Data refreshed by the 3s poll. */
 export type OverviewData = {
   task: Task | null;
-  stats: Stats | null;
   intents: TaskNode[];
   findings: Finding[];
   coverage: TaskCoverage | null;
@@ -86,7 +84,8 @@ export type OverviewTabState = {
 
 export type OverviewTabAction =
   | RequestAction<OverviewSection>
-  | { type: "overviewLoaded"; task: Task; stats: Stats; intents: TaskNode[]; findings: Finding[] }
+  | { type: "overviewLoaded"; task: Task | null; intents: TaskNode[]; findings: Finding[] }
+  | { type: "taskUpdated"; task: Task }
   | { type: "coverageLoaded"; coverage: TaskCoverage }
   | { type: "tokensLoaded"; models: ModelTokenStat[] }
   | { type: "rerunMarked"; key: string; on: boolean }
@@ -118,7 +117,7 @@ const closedGoalEditor: GoalEditor = { id: null, text: "", vulnclass: "" };
 const closedConstraintEditor: ConstraintEditor = { id: null, text: "", kind: "deny" };
 
 export const initialOverviewTabState: OverviewTabState = {
-  data: { task: null, stats: null, intents: [], findings: [], coverage: null },
+  data: { task: null, intents: [], findings: [], coverage: null },
   rerunning: new Set(),
   scope: { rows: [], form: { kind: "root_domain", value: "" } },
   modelTokens: [],
@@ -138,11 +137,12 @@ export function overviewTabReducer(state: OverviewTabState, action: OverviewTabA
         data: {
           ...state.data,
           task: action.task,
-          stats: action.stats,
           intents: action.intents,
           findings: action.findings,
         },
       };
+    case "taskUpdated":
+      return { ...state, data: { ...state.data, task: action.task } };
     case "coverageLoaded":
       return { ...state, data: { ...state.data, coverage: action.coverage } };
     case "tokensLoaded":

@@ -1360,6 +1360,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 // regardless of pagination.
 type FindingStats struct {
 	Total       int                 `json:"total"`
+	Last24h     int                 `json:"last_24h"`
 	Pending     int                 `json:"pending"`
 	Submitted   int                 `json:"submitted"`
 	Accepted    int                 `json:"accepted"`
@@ -1414,7 +1415,8 @@ func (d *DB) FindingStatsForFilter(filter FindingFilter) (*FindingStats, error) 
 		COUNT(*) FILTER (WHERE f.severity = 'critical'),
 		COUNT(*) FILTER (WHERE f.severity = 'high'),
 		COUNT(*) FILTER (WHERE f.severity = 'medium'),
-		COUNT(*) FILTER (WHERE f.severity = 'low')`+from+where, args...).Scan(&st.Total, &st.Pending, &st.Submitted, &st.Accepted, &st.Critical, &st.High, &st.Medium, &st.Low)
+		COUNT(*) FILTER (WHERE f.severity = 'low'),
+		COUNT(*) FILTER (WHERE f.created_at >= now() - interval '24 hours')`+from+where, args...).Scan(&st.Total, &st.Pending, &st.Submitted, &st.Accepted, &st.Critical, &st.High, &st.Medium, &st.Low, &st.Last24h)
 	if err != nil {
 		return nil, err
 	}

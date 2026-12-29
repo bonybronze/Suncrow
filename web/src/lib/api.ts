@@ -749,6 +749,47 @@ export const api = {
       tasks: arr(r.tasks),
       active: r.active ?? "",
     })),
+  tasksPage: (params: {
+    page?: number;
+    limit?: number;
+    companyId?: number | null;
+    status?: string;
+    category?: string;
+    q?: string;
+    sort?: "id" | "created" | "duration" | "status";
+    order?: "asc" | "desc";
+  }) => {
+    const search = new URLSearchParams();
+    search.set("page", String(params.page ?? 1));
+    search.set("limit", String(params.limit ?? 20));
+    if (params.companyId) search.set("company", String(params.companyId));
+    if (params.status && params.status !== "all") search.set("status", params.status);
+    if (params.category && params.category !== "all") search.set("category", params.category);
+    if (params.q?.trim()) search.set("q", params.q.trim());
+    if (params.sort) search.set("sort", params.sort);
+    if (params.order) search.set("order", params.order);
+    return get<{
+      items: Task[];
+      total: number;
+      page: number;
+      page_size: number;
+      active: string;
+    }>(`/tasks?${search.toString()}`).then((r) => ({
+      items: arr(r.items),
+      total: r.total ?? 0,
+      page: r.page ?? params.page ?? 1,
+      page_size: r.page_size ?? params.limit ?? 20,
+      active: r.active ?? "",
+    }));
+  },
+  taskSummary: (companyId: number | null = null) =>
+    get<{ total: number; by_status: Record<string, number>; recent: Task[] }>(
+      `/tasks/summary${companyId ? `?company=${companyId}` : ""}`,
+    ).then((r) => ({
+      total: r.total ?? 0,
+      by_status: r.by_status ?? {},
+      recent: arr(r.recent),
+    })),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
   createTask: (input: {
     name?: string;
@@ -897,7 +938,8 @@ export const api = {
   rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----
-  stats: (task?: string) => get<Stats>(`/stats${tq(task)}`),
+  stats: (task?: string, scope?: "task" | "status") =>
+    get<Stats>(`/stats${tq(task)}${scope ? `${task ? "&" : "?"}scope=${scope}` : ""}`),
   // Asset test coverage (rough estimate, for reference): share of in-scope assets touched by facts + total/tested per type.
   taskCoverage: (id: string) =>
     get<{
@@ -2062,6 +2104,11 @@ export const api = {
     if (company) p.set("company", company);
     const qs = p.toString();
     return get<Finding[]>(`/exploration/findings${qs ? `?${qs}` : ""}`).then(arr);
+  },
+  recentFindings: (company?: string, limit = 8) => {
+    const p = new URLSearchParams({ view: "compact", limit: String(limit) });
+    if (company) p.set("company", company);
+    return get<Finding[]>(`/exploration/findings?${p.toString()}`).then(arr);
   },
   findingsPage: (q: FindingQuery) => {
     const p = findingFilterParams(q);

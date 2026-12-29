@@ -132,15 +132,31 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
 // Any other response is returned for the caller to read.
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = getToken();
-  const r = await fetch(`/api${path}`, {
-    ...init,
-    credentials: "same-origin",
-    redirect: "error",
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers as Record<string, string> | undefined),
-    },
-  });
+  const method = (init?.method ?? "GET").toUpperCase();
+  const longRunning = /download|export|screenshot|\/report(\?|$)|traffic\/blob/.test(path);
+  const useDefaultTimeout = !init?.signal && method === "GET" && !longRunning;
+  const controller = useDefaultTimeout ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 15_000) : null;
+  let r: Response;
+  try {
+    r = await fetch(`/api${path}`, {
+      ...init,
+      ...(controller ? { signal: controller.signal } : {}),
+      credentials: "same-origin",
+      redirect: "error",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers as Record<string, string> | undefined),
+      },
+    });
+  } catch (err) {
+    if (controller?.signal.aborted) {
+      throw new ApiError(t("Request timed out"), 408, { retryable: true });
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   if (r.status === 401) {
     // /auth/login answers 401 for bad credentials; every other 401 is an
     // expired session. A wrong current password on change-password is a 403.

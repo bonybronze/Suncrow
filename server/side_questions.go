@@ -131,6 +131,19 @@ func (s *Server) sideSnapshot(ctx context.Context, p sidequestion.Parent) (*side
 	return s.m.pg.SideSnapshot(ctx, p.Key())
 }
 
+// sideSnapshotMeta is the lightweight variant for the history poll: it serves
+// the in-memory checkpoint when present and otherwise reads only the metadata
+// columns, never the full TOASTed snapshot.
+func (s *Server) sideSnapshotMeta(ctx context.Context, p sidequestion.Parent) (*sidequestion.Snapshot, error) {
+	s.side.mu.Lock()
+	snap, ok := s.side.latest[p.Key()]
+	s.side.mu.Unlock()
+	if ok {
+		return &snap, nil
+	}
+	return s.m.pg.SideSnapshotMeta(ctx, p.Key())
+}
+
 func (s *Server) cancelSideWhere(match func(sidequestion.Parent) bool) []<-chan struct{} {
 	if s.side == nil {
 		return nil
@@ -309,12 +322,12 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		writeJSON(w, 200, map[string]bool{"cleared": true})
 		return
 	}
-	snap, err := s.sideSnapshot(r.Context(), p)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
 	if r.Method == "GET" {
+		snap, err := s.sideSnapshotMeta(r.Context(), p)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 		before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 		items, err := s.m.pg.SideHistory(r.Context(), key, before, 21)
 		if err != nil {
@@ -341,6 +354,11 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 			meta = map[string]any{"captured_at": snap.CapturedAt, "model": snap.Model, "available": modelErr == nil, "reason": reason}
 		}
 		writeJSON(w, 200, map[string]any{"items": items, "current": current, "next_cursor": next, "snapshot": meta})
+		return
+	}
+	snap, err := s.sideSnapshot(r.Context(), p)
+	if err != nil {
+		writeErr(w, 500, err.Error())
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
@@ -650,12 +668,9 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 	seq := int64(-1)
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
-	heartbeat := time.NewTicker(15 * time.Second)
+	heartbeat := time.NewTicker(20 * time.Second)
 	defer heartbeat.Stop()
 	for {
-		if !s.streamAllowed(tok, perm.Operate) {
-			return
-		}
 		e := first
 		first = nil
 		if e == nil {

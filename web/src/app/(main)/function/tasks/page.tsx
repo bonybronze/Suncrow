@@ -261,50 +261,12 @@ const TASK_SORT_FIELDS: readonly TaskSortField[] = ["id", "created", "duration",
 const TASK_SORT_PREFERENCE_KEY = "suncrow_task_list_sort";
 const TASK_FILTER_PREFERENCE_KEY = "suncrow_task_list_filters";
 
-const TASK_STATUS_RANK = new Map(STATUS_OPTIONS.map((option, index) => [option.value, index]));
-
 function taskIsPinned(task: Task): boolean {
   return task.pinned ?? Boolean(task.pinned_at);
 }
 
 function taskDetailHref(id: string): string {
   return `/function/tasks/detail?id=${encodeURIComponent(id)}&return_to=${encodeURIComponent("/function/tasks")}`;
-}
-
-function compareTaskIDs(left: string, right: string): number {
-  return left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" });
-}
-
-function taskCreatedUnix(task: Task): number {
-  if (task.created_unix) return task.created_unix;
-  const parsed = Date.parse(task.created_at);
-  return Number.isNaN(parsed) ? 0 : Math.floor(parsed / 1000);
-}
-
-function compareTasks(left: Task, right: Task, field: TaskSortField, direction: SortDirection, nowSec: number): number {
-  const leftPinned = taskIsPinned(left);
-  const rightPinned = taskIsPinned(right);
-  if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
-  if (leftPinned && left.pinned_at !== right.pinned_at) {
-    return (right.pinned_at ?? "").localeCompare(left.pinned_at ?? "");
-  }
-
-  let compared = 0;
-  switch (field) {
-    case "created":
-      compared = taskCreatedUnix(left) - taskCreatedUnix(right);
-      break;
-    case "duration":
-      compared = taskDuration(left, nowSec) - taskDuration(right, nowSec);
-      break;
-    case "status":
-      compared = (TASK_STATUS_RANK.get(left.status) ?? 0) - (TASK_STATUS_RANK.get(right.status) ?? 0);
-      break;
-    default:
-      compared = compareTaskIDs(left.id, right.id);
-  }
-  if (compared !== 0) return direction === "asc" ? compared : -compared;
-  return -compareTaskIDs(left.id, right.id);
 }
 
 export default function TasksPage() {
@@ -314,6 +276,7 @@ export default function TasksPage() {
   const canOperate = can("operate");
   const [activeTab, setActiveTab] = useQueryState("tab", "current", ["current", "archived"]);
   const [tasks, setTasks] = React.useState<Task[]>([]);
+  const [total, setTotal] = React.useState(0);
   const [categories, setCategories] = React.useState<TaskCategory[]>([]);
   const [categoriesLoaded, setCategoriesLoaded] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -363,33 +326,6 @@ export default function TasksPage() {
     );
   }, [categoryFilter, filtersHydrated, statusFilter]);
 
-  const filtered = React.useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return tasks.filter((t) => {
-      if (statusFilter !== "all" && t.status !== statusFilter) return false;
-      if (categoryFilter === UNCATEGORIZED_VALUE && t.category_id != null) return false;
-      if (
-        categoryFilter !== "all" &&
-        categoryFilter !== UNCATEGORIZED_VALUE &&
-        String(t.category_id) !== categoryFilter
-      )
-        return false;
-      if (!q) return true;
-      return (
-        (t.name ?? "").toLowerCase().includes(q) ||
-        (t.category_name ?? "").toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        t.goal.toLowerCase().includes(q) ||
-        t.id.toLowerCase().includes(q)
-      );
-    });
-  }, [tasks, query, statusFilter, categoryFilter]);
-
-  const sortNowSec = sortField === "duration" ? nowSec : 0;
-  const ordered = React.useMemo(() => {
-    return [...filtered].sort((left, right) => compareTasks(left, right, sortField, sortDirection, sortNowSec));
-  }, [filtered, sortDirection, sortField, sortNowSec]);
-
   const sortTasksBy = React.useCallback(
     (field: TaskSortField) => {
       setSortPreference((current) => {
@@ -406,33 +342,34 @@ export default function TasksPage() {
     setPage(1);
   }, [query, statusFilter, categoryFilter, sortField, sortDirection]);
 
-  const paginated = React.useMemo(
-    () => ordered.slice((page - 1) * pageSize, page * pageSize),
-    [ordered, page, pageSize],
-  );
-
-  // Multi-select delete: the selection survives paging/filter changes and only shrinks when a task truly disappears (deleted or no longer returned by the backend).
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set());
+  // Selection spans pages: preserve the last known DTO for tasks outside the
+  // current page so bulk pause/resume/archive keeps its status predicates.
+  const [selectedMeta, setSelectedMeta] = React.useState<Record<string, Task>>({});
+  const clearSelection = React.useCallback(() => {
+    setSelectedIds(new Set());
+    setSelectedMeta({});
+  }, []);
 
-  React.useEffect(() => {
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      const live = new Set(tasks.map((t) => t.id));
-      const next = new Set([...prev].filter((id) => live.has(id)));
-      return next.size === prev.size ? prev : next;
-    });
-  }, [tasks]);
-
-  const toggleSelected = React.useCallback((id: string, checked: boolean) => {
+  const toggleSelected = React.useCallback((task: Task, checked: boolean) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (checked) next.add(id);
-      else next.delete(id);
+      if (checked) next.add(task.id);
+      else next.delete(task.id);
       return next;
+    });
+    setSelectedMeta((prev) => {
+      if (!checked) {
+        if (!(task.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[task.id];
+        return next;
+      }
+      return { ...prev, [task.id]: task };
     });
   }, []);
 
-  const pageIds = React.useMemo(() => paginated.map((t) => t.id), [paginated]);
+  const pageIds = React.useMemo(() => tasks.map((t) => t.id), [tasks]);
   const pageSelectedCount = React.useMemo(
     () => pageIds.filter((id) => selectedIds.has(id)).length,
     [pageIds, selectedIds],
@@ -454,8 +391,18 @@ export default function TasksPage() {
         }
         return next;
       });
+      setSelectedMeta((prev) => {
+        if (!checked) {
+          const next = { ...prev };
+          for (const id of pageIds) delete next[id];
+          return next;
+        }
+        const next = { ...prev };
+        for (const task of tasks) next[task.id] = task;
+        return next;
+      });
     },
-    [pageIds],
+    [pageIds, tasks],
   );
 
   // lastRef holds the previous poll's serialized payload: the list is re-fetched every
@@ -465,18 +412,39 @@ export default function TasksPage() {
 
   const load = React.useCallback(() => {
     api
-      .tasks(companyId)
+      .tasksPage({
+        page,
+        limit: pageSize,
+        companyId,
+        status: statusFilter,
+        category: categoryFilter,
+        q: query,
+        sort: sortField,
+        order: sortDirection,
+      })
       .then((r) => {
-        const next = r.tasks.map((t) => (t.id === r.active ? { ...t, active: true } : t));
-        const sig = JSON.stringify(next);
+        const next = r.items.map((t) => (t.id === r.active ? { ...t, active: true } : t));
+        const sig = JSON.stringify({ items: next, total: r.total });
         if (sig === lastRef.current) return;
         lastRef.current = sig;
         setTasks(next);
+        setTotal(r.total);
+        setSelectedMeta((prev) => {
+          let changed = false;
+          const merged = { ...prev };
+          for (const task of next) {
+            if (task.id in merged) {
+              merged[task.id] = task;
+              changed = true;
+            }
+          }
+          return changed ? merged : prev;
+        });
       })
       .catch(() => {
         // Polling is best-effort; the next interval retries automatically.
       });
-  }, [companyId]);
+  }, [categoryFilter, companyId, page, pageSize, query, sortDirection, sortField, statusFilter]);
 
   const loadCategories = React.useCallback(() => {
     api
@@ -492,16 +460,27 @@ export default function TasksPage() {
 
   React.useEffect(() => {
     load();
-    loadCategories();
     const stopPolling = setVisibleInterval(load, POLL_MS);
     return stopPolling;
-  }, [load, loadCategories]);
+  }, [load]);
+
+  React.useEffect(() => {
+    loadCategories();
+  }, [loadCategories]);
+
+  React.useEffect(() => {
+    if (total <= 0) return;
+    const lastPage = Math.max(1, Math.ceil(total / pageSize));
+    if (page > lastPage) setPage(lastPage);
+  }, [page, pageSize, total]);
 
   const refreshCategoriesAndTasks = React.useCallback(() => {
     lastRef.current = "";
     loadCategories();
     load();
   }, [load, loadCategories]);
+
+  const loadAllTasksForDialogs = React.useCallback(() => api.tasks(companyId).then((r) => r.tasks), [companyId]);
 
   const applyTaskCategoryMove = React.useCallback(
     (taskID: string, category: TaskCategory | null) => {
@@ -690,6 +669,11 @@ export default function TasksPage() {
           for (const id of deleted) next.delete(id);
           return next;
         });
+        setSelectedMeta((prev) => {
+          const next = { ...prev };
+          for (const id of deleted) delete next[id];
+          return next;
+        });
         const details = deleteDetails(total);
         const summary =
           details.length > 0
@@ -722,7 +706,10 @@ export default function TasksPage() {
     [load],
   );
 
-  const selectedTasks = React.useMemo(() => tasks.filter((task) => selectedIds.has(task.id)), [tasks, selectedIds]);
+  const selectedTasks = React.useMemo(
+    () => [...selectedIds].map((id) => selectedMeta[id]).filter((task): task is Task => Boolean(task)),
+    [selectedIds, selectedMeta],
+  );
   const pausableTaskIDs = React.useMemo(
     () => selectedTasks.filter((task) => taskControlAction(task.status) === "pause").map((task) => task.id),
     [selectedTasks],
@@ -753,11 +740,11 @@ export default function TasksPage() {
         }),
       );
     }
-    setSelectedIds(new Set());
+    clearSelection();
     setActiveTab("archived");
     lastRef.current = "";
     load();
-  }, [archivableTaskIDs, load, setActiveTab]);
+  }, [archivableTaskIDs, clearSelection, load, setActiveTab]);
 
   const controlSelectedTasks = React.useCallback(
     async (action: "pause" | "resume", ids: string[]) => {
@@ -823,7 +810,7 @@ export default function TasksPage() {
         const target = result.category?.name ?? t("Uncategorized");
         if (succeeded.length > 0) {
           toast.success(t('Moved {count} tasks to "{target}"', { count: succeeded.length, target }));
-          setSelectedIds(new Set());
+          clearSelection();
         }
         if (failed.length > 0) {
           const details = failed
@@ -843,7 +830,7 @@ export default function TasksPage() {
         setMovingCategory(false);
       }
     },
-    [movingCategory, refreshCategoriesAndTasks, selectedIds],
+    [clearSelection, movingCategory, refreshCategoriesAndTasks, selectedIds],
   );
 
   return (
@@ -920,12 +907,12 @@ export default function TasksPage() {
                 </SelectContent>
               </Select>
               <span className="text-muted-foreground text-xs tabular-nums">
-                {t("{shown}/{total} tasks", { shown: filtered.length, total: tasks.length })}
+                {t("{shown}/{total} tasks", { shown: tasks.length, total })}
               </span>
               {canOperate && selectedIds.size > 0 && (
                 <>
                   <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedIds.size })}</span>
-                  <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+                  <Button size="sm" variant="ghost" onClick={clearSelection}>
                     {t("Clear selection")}
                   </Button>
                   {pausableTaskIDs.length > 0 && (
@@ -985,11 +972,13 @@ export default function TasksPage() {
                   <CategoryManagementSheet
                     categories={categories}
                     tasks={tasks}
+                    loadTasks={loadAllTasksForDialogs}
                     onChanged={refreshCategoriesAndTasks}
                     onTaskMoved={applyTaskCategoryMove}
                   />
                   <CreateTaskSheet
                     tasks={tasks}
+                    loadTasks={loadAllTasksForDialogs}
                     categories={categories}
                     onCreated={refreshCategoriesAndTasks}
                     onCategoriesChanged={refreshCategoriesAndTasks}
@@ -998,11 +987,11 @@ export default function TasksPage() {
               )}
             </div>
 
-            {tasks.length === 0 ? (
+            {total === 0 ? (
               <div className="mx-4 flex flex-1 items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
                 {t('No tasks yet. Click "New task" at the top right to start.')}
               </div>
-            ) : filtered.length === 0 ? (
+            ) : tasks.length === 0 ? (
               <div className="mx-4 flex flex-1 items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
                 {t("No matching tasks.")}
               </div>
@@ -1069,7 +1058,7 @@ export default function TasksPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {paginated.map((task) => (
+                  {tasks.map((task) => (
                     <TaskRow
                       key={task.id}
                       task={task}
@@ -1092,7 +1081,7 @@ export default function TasksPage() {
             <TablePagination
               page={page}
               pageSize={pageSize}
-              total={filtered.length}
+              total={total}
               onPageChange={setPage}
               onPageSizeChange={(nextPageSize) => {
                 setPageSize(nextPageSize);
@@ -1282,7 +1271,7 @@ const TaskRow = React.memo(function TaskRow({
   onArchive: (task: Task) => Promise<void>;
   canOperate: boolean;
   selected: boolean;
-  onSelectedChange: (id: string, checked: boolean) => void;
+  onSelectedChange: (task: Task, checked: boolean) => void;
 }) {
   return (
     <TableRow className="group border-border/60" data-state={selected ? "selected" : undefined}>
@@ -1290,7 +1279,7 @@ const TaskRow = React.memo(function TaskRow({
         {canOperate && (
           <Checkbox
             checked={selected}
-            onCheckedChange={(checked) => onSelectedChange(task.id, checked === true)}
+            onCheckedChange={(checked) => onSelectedChange(task, checked === true)}
             aria-label={t("Select task {id}", { id: task.id })}
           />
         )}
@@ -2975,16 +2964,20 @@ function CategoryTaskDragPreview({ task }: { task: Task }) {
 
 function CategoryManagementSheet({
   categories,
-  tasks,
+  tasks: initialTasks,
+  loadTasks,
   onChanged,
   onTaskMoved,
 }: {
   categories: TaskCategory[];
   tasks: Task[];
+  loadTasks: () => Promise<Task[]>;
   onChanged: () => void;
   onTaskMoved: (taskID: string, category: TaskCategory | null) => void;
 }) {
   const [open, setOpen] = React.useState(false);
+  const [loadedTasks, setLoadedTasks] = React.useState<Task[] | null>(null);
+  const tasks = loadedTasks ?? initialTasks;
   const [selectedView, setSelectedView] = React.useState<CategoryManagementView>("new");
   const [draftName, setDraftName] = React.useState("");
   const [saving, setSaving] = React.useState(false);
@@ -2997,6 +2990,21 @@ function CategoryManagementSheet({
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor),
   );
+
+  React.useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    loadTasks()
+      .then((items) => {
+        if (alive) setLoadedTasks(items);
+      })
+      .catch(() => {
+        // Keep the current page snapshot if the full list is unavailable.
+      });
+    return () => {
+      alive = false;
+    };
+  }, [loadTasks, open]);
 
   React.useEffect(() => {
     if (open && !wasOpen.current) {
@@ -3320,17 +3328,21 @@ function CategoryManagementSheet({
 }
 
 function CreateTaskSheet({
-  tasks,
+  tasks: initialTasks,
+  loadTasks,
   categories,
   onCreated,
   onCategoriesChanged,
 }: {
   tasks: Task[];
+  loadTasks: () => Promise<Task[]>;
   categories: TaskCategory[];
   onCreated: () => void;
   onCategoriesChanged: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
+  const [loadedTasks, setLoadedTasks] = React.useState<Task[] | null>(null);
+  const tasks = loadedTasks ?? initialTasks;
   const [name, setName] = React.useState("");
   const [taskMode, setTaskMode] = React.useState<TaskMode>("goal");
   const [categoryMode, setCategoryMode] = React.useState<TaskCategoryMode>("auto");
@@ -3372,6 +3384,21 @@ function CreateTaskSheet({
       .then(setCompanies)
       .catch(() => setCompanies([]));
   }, []);
+
+  React.useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    loadTasks()
+      .then((items) => {
+        if (alive) setLoadedTasks(items);
+      })
+      .catch(() => {
+        // The linked-task picker falls back to the current page snapshot.
+      });
+    return () => {
+      alive = false;
+    };
+  }, [loadTasks, open]);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
   // absolute paths to the description; the task's agents open them by path via Read/Bash.

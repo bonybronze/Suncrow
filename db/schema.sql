@@ -1437,6 +1437,8 @@ CREATE TABLE IF NOT EXISTS side_question_sessions (
     run_id BIGINT NOT NULL,
     version BIGINT NOT NULL,
     snapshot JSONB NOT NULL,
+    snapshot_at TIMESTAMPTZ,
+    model JSONB NOT NULL DEFAULT '{}',
     generation BIGINT NOT NULL DEFAULT 0,
     CHECK ((conversation_id IS NOT NULL AND task_id IS NULL AND exploration_id IS NULL AND intent_id IS NULL)
         OR (conversation_id IS NULL AND task_id IS NOT NULL AND exploration_id IS NOT NULL))

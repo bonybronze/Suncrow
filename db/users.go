@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -825,6 +826,14 @@ type UserSession struct {
 	UserDisabled bool `json:"user_disabled,omitempty"`
 }
 
+// SessionPrincipal is one authenticated session together with its user.
+// The auth hot path reads both in one round trip instead of loading the
+// session and then looking the user up again.
+type SessionPrincipal struct {
+	User    *User
+	Session *UserSession
+}
+
 // Active reports whether the session is neither revoked nor expired at now,
 // and its user is not disabled.
 func (s *UserSession) Active(now time.Time) bool {
@@ -913,6 +922,44 @@ WHERE s.id=$1`, id).Scan(
 		return nil, err
 	}
 	return &s, nil
+}
+
+// GetSessionPrincipal returns the session joined with its user, or nil when
+// either row is missing. Callers still must check Session.Active and
+// User.DisabledAt because revoked, expired and disabled records are returned.
+func (d *DB) GetSessionPrincipal(id string) (*SessionPrincipal, error) {
+	return d.GetSessionPrincipalCtx(context.Background(), id)
+}
+
+// GetSessionPrincipalCtx is the request-cancellable form of GetSessionPrincipal.
+func (d *DB) GetSessionPrincipalCtx(ctx context.Context, id string) (*SessionPrincipal, error) {
+	var s UserSession
+	var u User
+	err := d.QueryRowContext(ctx, `
+SELECT s.id, s.user_id, s.created_at, s.expires_at, s.last_seen_at, s.revoked_at,
+       s.user_agent, s.client_ip,
+       u.id, u.username, u.display_name, u.email, COALESCE(u.password_hash, ''),
+       u.source, u.is_break_glass, u.role, u.must_change_password,
+       u.password_changed_at, u.created_by, u.disabled_at, u.created_at,
+       u.updated_at, u.last_login_at
+FROM user_sessions s
+JOIN users u ON u.id = s.user_id
+WHERE s.id=$1`, id).Scan(
+		&s.ID, &s.UserID, &s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt, &s.RevokedAt,
+		&s.UserAgent, &s.ClientIP,
+		&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash,
+		&u.Source, &u.IsBreakGlass, &u.Role, &u.MustChangePassword,
+		&u.PasswordChangedAt, &u.CreatedBy, &u.DisabledAt, &u.CreatedAt,
+		&u.UpdatedAt, &u.LastLoginAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.UserDisabled = u.DisabledAt != nil
+	return &SessionPrincipal{User: &u, Session: &s}, nil
 }
 
 // ListUserSessions returns the user's active sessions, most recently seen

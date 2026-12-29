@@ -175,7 +175,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case ev, open := <-ch:
-			if !open || !s.streamAllowed(tok, perm.Operate) {
+			if !open {
 				return
 			}
 			fmt.Fprintf(w, "data: %s\n\n", ev)

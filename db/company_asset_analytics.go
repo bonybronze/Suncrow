@@ -271,7 +271,7 @@ WITH live AS (
       )
 )
 SELECT count(*),
-       count(*) FILTER (WHERE COALESCE(quality, 'ok') = 'suspicious'),
+       count(*) FILTER (WHERE quality = 'suspicious'),
        count(*) FILTER (WHERE screenshot_artifact_id IS NOT NULL),
        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM asset_http_details h WHERE h.asset_id = live.id)),
        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM asset_certificates c WHERE c.asset_id = live.id)),

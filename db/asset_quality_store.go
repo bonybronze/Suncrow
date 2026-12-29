@@ -29,7 +29,7 @@ func (s *AssetStore) QueryByQualitySorted(quality, typ string, limit, offset int
 		offset = 0
 	}
 	args := []any{quality}
-	where := "COALESCE(quality,'ok') = $1"
+	where := "quality = $1"
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(" AND type = $%d", len(args))
@@ -59,7 +59,7 @@ func (s *AssetStore) CountByQuality(quality, typ string, companyID, taskID int64
 		return 0, fmt.Errorf("invalid asset quality %q", quality)
 	}
 	args := []any{quality}
-	where := "COALESCE(quality,'ok') = $1"
+	where := "quality = $1"
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(" AND type = $%d", len(args))
@@ -83,7 +83,7 @@ func (s *AssetStore) CountByQuality(quality, typ string, companyID, taskID int64
 // the review drawer agree with the company-filtered asset list.
 func (s *AssetStore) QualityReport(companyID int64) (*AssetQualityReport, error) {
 	args := []any{}
-	where := "WHERE COALESCE(quality,'ok') = 'suspicious'"
+	where := "WHERE quality = 'suspicious'"
 	if companyID > 0 {
 		args = append(args, companyID)
 		where += " AND company_id = $1"

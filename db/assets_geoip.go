@@ -194,7 +194,7 @@ SELECT count(*),
        count(*) FILTER (WHERE ip IS NOT NULL AND ip <> ''),
        count(*) FILTER (WHERE country_code <> '')
 FROM assets
-WHERE COALESCE(quality,'ok') = 'ok'`)
+WHERE quality = 'ok'`)
 	err = row.Scan(&total, &withIP, &withCountry)
 	if err == sql.ErrNoRows {
 		return 0, 0, 0, nil

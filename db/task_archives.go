@@ -110,6 +110,31 @@ GROUP BY relation.source_task_id`)
 	return blockers, rows.Err()
 }
 
+// TaskArchiveBlockersFor is the paginated variant of TaskArchiveBlockers: it
+// only examines the requested source tasks so a page render does not aggregate
+// the whole relation table.
+func (d *DB) TaskArchiveBlockersFor(taskIDs []int64) (map[int64]int64, error) {
+	blockers := map[int64]int64{}
+	if len(taskIDs) == 0 {
+		return blockers, nil
+	}
+	rows, err := d.Query(`SELECT relation.source_task_id, MIN(child.id)`+archiveBlockerScope+`
+AND relation.source_task_id = ANY($1::bigint[])
+GROUP BY relation.source_task_id`, int64Array(taskIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sourceID, dependentID int64
+		if err := rows.Scan(&sourceID, &dependentID); err != nil {
+			return nil, err
+		}
+		blockers[sourceID] = dependentID
+	}
+	return blockers, rows.Err()
+}
+
 // TaskArchiveBlocker returns the live direct dependent that blocks taskID, or
 // 0 when nothing blocks it. Same rules as TaskArchiveBlockers, scoped to one
 // source task so getTask does not aggregate the whole relation table per poll.

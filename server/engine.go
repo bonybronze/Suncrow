@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -182,6 +183,8 @@ type taskRuntime struct {
 	wg     sync.WaitGroup
 }
 
+type taskRuntimeCtxKey struct{}
+
 type workExecution struct {
 	cancel context.CancelCauseFunc
 	done   chan error
@@ -356,8 +359,28 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
 	go func() {
 		defer rt.wg.Done()
-		fn(rt.ctx)
+		fn(context.WithValue(rt.ctx, taskRuntimeCtxKey{}, rt))
 	}()
+}
+
+// retireTerminalRuntime unregisters a task's loops once the task is terminal
+// (done/failed/timeout). Run registers a fresh runtime if the task is later
+// resumed or re-run. The identity check keeps a retiring old runtime from
+// tearing down a newer registration.
+func (e *Engine) retireTerminalRuntime(ctx context.Context, taskID string) {
+	rt, _ := ctx.Value(taskRuntimeCtxKey{}).(*taskRuntime)
+	if rt == nil {
+		return
+	}
+	e.runtimeMu.Lock()
+	if e.runtimes[taskID] != rt {
+		e.runtimeMu.Unlock()
+		return
+	}
+	delete(e.runtimes, taskID)
+	e.started.Delete(taskID)
+	e.runtimeMu.Unlock()
+	rt.cancel(agent.AbortGoalMet)
 }
 
 // Wait blocks until the task goroutines registered at the moment of the call,
@@ -1305,6 +1328,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	}
 
 	for {
+		if isTerminalStatus(t.lifecycleSnapshot().Status) {
+			e.retireTerminalRuntime(ctx, t.ID)
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -1346,6 +1373,10 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		if isTerminalStatus(t.lifecycleSnapshot().Status) {
+			e.retireTerminalRuntime(ctx, t.ID)
+			return
 		}
 		if !e.beginTaskOperation(t.ID) {
 			return
@@ -1396,6 +1427,7 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 	if t.TaskMode == db.TaskModeTriage || t.TaskMode == db.TaskModeRiskVerify {
 		return
 	}
+	claimBackoff := 800 * time.Millisecond
 	for {
 		select {
 		case <-ctx.Done():
@@ -1431,16 +1463,24 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 			continue // run budget below one worker's estimate: dispatch no new worker (the planner loop settles the task)
 		}
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
-				return
-			}
-			continue // task already terminal (done/failed/timeout): stop claiming leftover intents; do not churn the frontier after completion
+			e.retireTerminalRuntime(ctx, t.ID)
+			return
 		}
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
-		claimed := e.runWorkerStep(ctx, t, name, worker)
+		claimed, claimErr := e.runWorkerStep(ctx, t, name, worker)
 		e.decInflight(t.ID)
+		if claimErr != nil {
+			log.Printf("[worker %s] task %s claim failed, backing off %s: %v", name, t.ID, claimBackoff, claimErr)
+			jitter := time.Duration(rand.Int64N(int64(claimBackoff/4) + 1))
+			if sleepCtx(ctx, claimBackoff+jitter) {
+				return
+			}
+			claimBackoff = min(claimBackoff*2, 15*time.Second)
+			continue
+		}
+		claimBackoff = 800 * time.Millisecond
 		if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
 			return
 		}
@@ -1450,13 +1490,16 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 // runWorkerStep claims one intent from the frontier and fully settles it via
 // runIntent. Returns false when nothing was claimable. The pool worker loop is its
 // only caller.
-func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) bool {
-	intent, token := e.claimNext(t, name)
+func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) (bool, error) {
+	intent, token, err := e.claimNextErr(t, name)
+	if err != nil {
+		return false, err
+	}
 	if intent == nil {
-		return false
+		return false, nil
 	}
 	log.Printf("[worker %s] task %s claimed intent #%d", name, t.ID, intent.ID)
-	return e.runIntent(ctx, t, name, worker, intent, token, "", "")
+	return e.runIntent(ctx, t, name, worker, intent, token, "", ""), nil
 }
 
 // intentWorkContext resolves the cached per-task exec context and returns a
@@ -1860,13 +1903,25 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 }
 
 func (e *Engine) claimNext(t *Task, name string) (*db.Node, string) {
-	fr, _ := t.Store.ReadyFrontier(20)
+	intent, token, _ := e.claimNextErr(t, name)
+	return intent, token
+}
+
+func (e *Engine) claimNextErr(t *Task, name string) (*db.Node, string, error) {
+	fr, err := t.Store.ReadyFrontier(20)
+	if err != nil {
+		return nil, "", err
+	}
 	for _, in := range fr {
-		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
-			return in, token
+		token, err := t.Store.ClaimIntentToken(in.ID, name)
+		if err != nil {
+			return nil, "", err
+		}
+		if token != "" {
+			return in, token, nil
 		}
 	}
-	return nil, ""
+	return nil, "", nil
 }
 
 func (e *Engine) statefulGuardForTask() *intercept.StatefulTargetGuard {

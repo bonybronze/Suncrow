@@ -57,6 +57,7 @@ import type {
   AssetInterceptKind,
   AssetInterceptRule,
   NewAssetType,
+  Task,
   TaskConstraint,
   TaskGoal,
   TaskMode,
@@ -264,10 +265,16 @@ function taskModeDescription(mode?: TaskMode): string {
   return t("Standard penetration-test task with normal planning and worker execution.");
 }
 
-export function OverviewTab({ taskId }: { taskId: string }) {
+export function OverviewTab({ taskId, sharedTask }: { taskId: string; sharedTask: Task | null }) {
   const [state, dispatch] = React.useReducer(overviewTabReducer, initialOverviewTabState);
   const { data, rerunning, modelTokens } = state;
-  const { task, stats, intents, findings, coverage } = data;
+  const { task, intents, findings, coverage } = data;
+  const terminal = sharedTask ? ["done", "failed", "timeout"].includes(sharedTask.status) : false;
+  const sharedTaskRef = React.useRef(sharedTask);
+  React.useEffect(() => {
+    sharedTaskRef.current = sharedTask;
+    if (sharedTask) dispatch({ type: "taskUpdated", task: sharedTask });
+  }, [sharedTask]);
   // Test scope list + add-form state.
   const { rows: scope } = state.scope;
   const { pending: scopeBusy, error: scopeErr } = state.requests.scope;
@@ -645,27 +652,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       if (loading) return;
       loading = true;
       try {
-        const [taskResp, statsResp, intentsResp, findingsResp] = await Promise.all([
-          api.task(taskId),
-          api.stats(taskId),
-          api.intents(taskId),
-          api.findings(taskId),
-        ]);
+        const [intentsResp, findingsResp] = await Promise.all([api.intents(taskId), api.findings(taskId)]);
         if (cancelled) return;
-        const activeTask = statsResp.active_task;
         dispatch({
           type: "overviewLoaded",
-          task: activeTask
-            ? {
-                ...taskResp,
-                in_flight: activeTask.in_flight,
-                goals_total: activeTask.goals_total,
-                goals_met: activeTask.goals_met,
-                engine_mode: statsResp.engine_mode ?? activeTask.engine_mode,
-                paused: activeTask.paused,
-              }
-            : taskResp,
-          stats: statsResp,
+          task: sharedTaskRef.current,
           intents: intentsResp,
           findings: findingsResp,
         });
@@ -691,17 +682,19 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     void loadTokens();
     void loadGoals();
     void loadConstraints();
-    const stopPolling = setVisibleInterval(() => {
-      void load();
-      void loadTokens();
-      void loadGoals();
-      void loadConstraints();
-    }, 3000);
+    const stopPolling = terminal
+      ? () => undefined
+      : setVisibleInterval(() => {
+          void load();
+          void loadTokens();
+          void loadGoals();
+          void loadConstraints();
+        }, 3000);
     return () => {
       cancelled = true;
       stopPolling();
     };
-  }, [taskId, loadScope, loadTokens, loadGoals, loadConstraints]);
+  }, [taskId, terminal, loadScope, loadTokens, loadGoals, loadConstraints]);
 
   const running = intents.filter((i) => i.state === "running");
   const open = intents.filter((i) => i.state === "open");
@@ -1403,12 +1396,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-4">
           <div>
             <div className="text-xs text-muted-foreground">{t("Engine state")}</div>
-            <StatusBadge
-              domain="engine"
-              value={stats?.engine_mode ?? task?.engine_mode ?? "idle"}
-              dot
-              className="mt-1"
-            />
+            <StatusBadge domain="engine" value={task?.engine_mode ?? "idle"} dot className="mt-1" />
           </div>
           <div>
             <div className="text-xs text-muted-foreground">{t("Running workers")}</div>

@@ -53,7 +53,24 @@ export interface Task {
   budget_turns?: number;
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
-  asset_refs?: TaskAssetRefItem[]; // cross-plane asset references, task detail only
+  asset_ref_total?: number; // task detail summary; includes external and cross-plane references
+  non_external_asset_ref_count?: number; // task detail summary
+  non_external_ref_preview?: TaskAssetRefItem[]; // bounded preview, at most 8
+  asset_refs?: TaskAssetRefItem[]; // legacy opt-in (?include_asset_refs=1)
+}
+
+export interface TaskPage {
+  items: Task[];
+  total: number;
+  page: number;
+  page_size: number;
+  active: string;
+}
+
+export interface TaskSummary {
+  total: number;
+  by_status: Record<string, number>;
+  recent: Task[];
 }
 
 export interface AssetRefSummary {
@@ -2341,6 +2358,7 @@ export interface FindingDeepenResponse {
 // FindingStats is the whole-table findings aggregate (stat cards + vulnerability type dropdown), computed server-side, unaffected by pagination.
 export interface FindingStats {
   total: number;
+  last_24h?: number;
   pending: number;
   submitted: number;
   accepted: number;

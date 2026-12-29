@@ -64,7 +64,7 @@ WITH candidates AS (
     WHERE a.type IN ('app','service','endpoint')
       AND COALESCE(a.url,'') ~* '^https?://'
       AND a.company_id IS NOT NULL
-      AND COALESCE(a.quality,'ok') = 'ok'
+      AND a.quality = 'ok'
       AND (
           (a.status_code IS NULL AND cardinality(COALESCE(a.task_ids,'{}')) = 0)
           OR (

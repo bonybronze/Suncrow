@@ -12,7 +12,10 @@ import (
 	"github.com/LCUstiEcho/suncrow/server/perm"
 )
 
-const sessionTouchInterval = 5 * time.Minute
+const (
+	sessionTouchInterval     = 5 * time.Minute
+	streamRevalidateInterval = 20 * time.Second
+)
 
 // Principal is the authenticated user and service-side session behind one
 // request. Role permissions are resolved from User.Role, never from the JWT.
@@ -54,6 +57,10 @@ func (s *Server) requestPrincipal(r *http.Request) *Principal {
 }
 
 func (s *Server) principalFromClaims(claims *sessionClaims) (*Principal, error) {
+	return s.principalFromClaimsCtx(context.Background(), claims)
+}
+
+func (s *Server) principalFromClaimsCtx(ctx context.Context, claims *sessionClaims) (*Principal, error) {
 	if s.m == nil || s.m.pg == nil || claims == nil || claims.ID == "" {
 		return nil, errors.New("no session store")
 	}
@@ -61,16 +68,17 @@ func (s *Server) principalFromClaims(claims *sessionClaims) (*Principal, error) 
 	if err != nil || userID <= 0 {
 		return nil, fmt.Errorf("invalid subject %q", claims.Subject)
 	}
-	session, err := s.m.pg.GetSession(claims.ID)
+	principal, err := s.m.pg.GetSessionPrincipalCtx(ctx, claims.ID)
 	if err != nil {
 		return nil, err
 	}
-	if session == nil || session.UserID != userID || !session.Active(time.Now()) {
+	if principal == nil || principal.Session == nil || principal.User == nil {
 		return nil, errors.New("session is not active")
 	}
-	user, err := s.m.pg.GetUserByID(userID)
-	if err != nil {
-		return nil, err
+	session := principal.Session
+	user := principal.User
+	if session == nil || session.UserID != userID || !session.Active(time.Now()) {
+		return nil, errors.New("session is not active")
 	}
 	if user == nil || user.DisabledAt != nil {
 		return nil, errors.New("user is disabled or missing")
@@ -89,6 +97,10 @@ func (s *Server) principalFromClaims(claims *sessionClaims) (*Principal, error) 
 // tokens are accepted only under server.TestMain; production requires the
 // server-side session referenced by jti.
 func (s *Server) authenticate(tokenStr string) (*Principal, error) {
+	return s.authenticateCtx(context.Background(), tokenStr)
+}
+
+func (s *Server) authenticateCtx(ctx context.Context, tokenStr string) (*Principal, error) {
 	claims, ok := parseSessionJWT(tokenStr, s.jwtKey)
 	if !ok {
 		return nil, errors.New("invalid token")
@@ -99,7 +111,7 @@ func (s *Server) authenticate(tokenStr string) (*Principal, error) {
 		}
 		return &Principal{User: &db.User{Username: claims.Subject, Role: "admin"}}, nil
 	}
-	return s.principalFromClaims(claims)
+	return s.principalFromClaimsCtx(ctx, claims)
 }
 
 // principal returns the authenticated request identity, or nil when the
@@ -135,6 +147,42 @@ func (s *Server) streamPrincipal(token string, need perm.Perm) (*Principal, int)
 func (s *Server) streamAllowed(token string, need perm.Perm) bool {
 	p, _ := s.streamPrincipal(token, need)
 	return p != nil
+}
+
+// streamTokenCurrent is the in-memory half of stream revalidation. Legacy
+// tokens carry the password version in the JWT, so a rotation can close them
+// without another database round trip. Session-backed tokens are tied to
+// user_sessions rows and are checked by streamAllowed.
+func (s *Server) streamTokenCurrent(token string) bool {
+	claims, ok := parseSessionJWT(token, s.jwtKey)
+	if !ok {
+		return false
+	}
+	if !claims.Legacy {
+		return true
+	}
+	if !allowLegacyTestJWTs || s.pwdState.Load() == pwdUnreadable {
+		return false
+	}
+	version := s.pwdVersion.Load()
+	return version <= 0 || claims.Pwd == version
+}
+
+// streamRevalidateDue throttles database-backed checks while an SSE handler is
+// replaying a large backlog. Live events rely on the periodic heartbeat check.
+func (s *Server) streamRevalidateDue(token string, need perm.Perm, last *time.Time) bool {
+	if !s.streamTokenCurrent(token) {
+		return false
+	}
+	now := time.Now()
+	if now.Sub(*last) < streamRevalidateInterval {
+		return true
+	}
+	if !s.streamAllowed(token, need) {
+		return false
+	}
+	*last = now
+	return true
 }
 
 // requireStreamAccess runs the same database-backed checks before the first

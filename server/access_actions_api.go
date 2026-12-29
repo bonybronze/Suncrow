@@ -540,17 +540,11 @@ func (s *Server) accessEvents(w http.ResponseWriter, r *http.Request) {
 	company := accessQueryInt64(r, "company")
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	keepAlive := time.NewTicker(15 * time.Second)
+	keepAlive := time.NewTicker(20 * time.Second)
 	defer keepAlive.Stop()
 	for {
-		if !s.streamAllowed(tok, perm.View) {
-			return
-		}
 		events, next, err := s.accessDB().ListAccessEvents(r.Context(), after, company, 100)
 		if err == nil {
-			if len(events) > 0 && !s.streamAllowed(tok, perm.View) {
-				return
-			}
 			for _, event := range events {
 				raw, _ := json.Marshal(event)
 				_, _ = fmt.Fprintf(w, "id: %d\nevent: access\ndata: %s\n\n", event.ID, raw)

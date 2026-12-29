@@ -37,7 +37,7 @@ WITH base AS (
     SELECT technologies, tags, web_server, cdn_name, country_code, jarm, port, status_code, service_name, service_type, root_domain,
            record_type, method, category, icp, app_icp, c_segment, primary_source_kind, favicon_mmh3, last_seen
     FROM assets
-    WHERE COALESCE(quality, 'ok') = 'ok'
+    WHERE quality = 'ok'
       AND NOT ` + assetArchivedPredicateSQL("assets") + `
       AND ($1 = '' OR type = $1)
       AND ($2 = 0 OR company_id = $2)
@@ -148,7 +148,7 @@ JOIN asset_relations rel
      WHERE rel_other.id = CASE WHEN rel.from_ref_id = r.id THEN rel.to_ref_id ELSE rel.from_ref_id END
        AND rel_other.owner_scope_id = rel.owner_scope_id
  )
-WHERE COALESCE(a.quality, 'ok') = 'ok'
+WHERE a.quality = 'ok'
   AND NOT `+assetArchivedPredicateSQL("a")+`
   AND ($1 = '' OR a.type = $1)
   AND ($2 = 0 OR a.company_id = $2)
@@ -184,7 +184,7 @@ FROM assets
 WHERE favicon_mmh3 <> ''
   AND NOT ` + assetArchivedPredicateSQL("assets") + `
   AND (favicon_url <> '' OR url ~ '^https?://')
-  AND COALESCE(quality,'ok') = 'ok'
+  AND quality = 'ok'
   AND ($1 = '' OR type = $1)
   AND ($2 = 0 OR company_id = $2)
   AND (NOT $3::boolean OR company_id IS NULL)

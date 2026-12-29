@@ -247,6 +247,7 @@ function TaskDetailInner() {
   const id = searchParams.get("id") ?? "";
   const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
   const { task, paused, loaded } = state.detail;
+  const taskTerminal = task ? ["done", "failed", "timeout"].includes(task.status) : false;
   const [tab, setTab] = useQueryState(
     "tab",
     "sessions",
@@ -283,42 +284,50 @@ function TaskDetailInner() {
       }
     };
     void load();
-    const stopPolling = setVisibleInterval(load, 5000);
+    const stopPolling = taskTerminal ? () => undefined : setVisibleInterval(load, 5000);
     return () => {
       alive = false;
       controller.abort();
       stopPolling();
     };
-  }, [id]);
+  }, [id, taskTerminal]);
 
   const taskLoadInFlight = React.useRef<string | null>(null);
-  const load = React.useCallback(() => {
-    if (taskLoadInFlight.current === id) return;
-    taskLoadInFlight.current = id;
-    Promise.all([api.task(id), api.stats(id).catch(() => null)])
-      .then(([task, s]) => {
-        if (taskLoadInFlight.current !== id) return;
-        const base = { ...task };
-        const at = s?.active_task;
-        if (at) {
-          base.in_flight = at.in_flight;
-          base.goals_total = at.goals_total;
-          base.goals_met = at.goals_met;
-          base.engine_mode = s?.engine_mode ?? at.engine_mode;
-          base.paused = at.paused;
-        }
-        dispatch({ type: "detailChanged", patch: { task: base, paused: at?.paused ?? base.paused ?? false } });
-      })
-      .catch(() => {
-        // Keep the last rendered task state during a transient poll failure.
-      })
-      .finally(() => {
-        if (taskLoadInFlight.current === id) {
-          taskLoadInFlight.current = null;
-          dispatch({ type: "detailChanged", patch: { loaded: true } });
-        }
-      });
-  }, [id]);
+  const taskTerminalRef = React.useRef(false);
+  React.useEffect(() => {
+    taskTerminalRef.current = taskTerminal;
+  }, [taskTerminal]);
+  const load = React.useCallback(
+    (force = false) => {
+      if (!force && taskTerminalRef.current) return;
+      if (taskLoadInFlight.current === id) return;
+      taskLoadInFlight.current = id;
+      Promise.all([api.task(id), api.stats(id, "task").catch(() => null)])
+        .then(([task, s]) => {
+          if (taskLoadInFlight.current !== id) return;
+          const base = { ...task };
+          const at = s?.active_task;
+          if (at) {
+            base.in_flight = at.in_flight;
+            base.goals_total = at.goals_total;
+            base.goals_met = at.goals_met;
+            base.engine_mode = s?.engine_mode ?? at.engine_mode;
+            base.paused = at.paused;
+          }
+          dispatch({ type: "detailChanged", patch: { task: base, paused: at?.paused ?? base.paused ?? false } });
+        })
+        .catch(() => {
+          // Keep the last rendered task state during a transient poll failure.
+        })
+        .finally(() => {
+          if (taskLoadInFlight.current === id) {
+            taskLoadInFlight.current = null;
+            dispatch({ type: "detailChanged", patch: { loaded: true } });
+          }
+        });
+    },
+    [id],
+  );
   React.useEffect(() => {
     load();
     const stopPolling = setVisibleInterval(load, 5000);
@@ -345,7 +354,7 @@ function TaskDetailInner() {
       await api.controlTask(id, "resume_planning");
       dispatch({ type: "detailChanged", patch: { paused: false } });
       toast.success(t("Exploration resumed"));
-      load();
+      load(true);
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
     } finally {
@@ -358,7 +367,7 @@ function TaskDetailInner() {
     try {
       await api.extendTask(id, seconds);
       toast.success(t("Task extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
-      load();
+      load(true);
     } catch (e) {
       toast.error(t("Extend failed: {error}", { error: (e as Error).message }));
     }
@@ -569,7 +578,7 @@ function TaskDetailInner() {
           <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
         </TabsContent>
         <TabsContent value="overview" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <OverviewTab taskId={id} />
+          <OverviewTab taskId={id} sharedTask={task} />
         </TabsContent>
         <TabsContent value="graph" className="mt-0 flex min-h-0 flex-1 flex-col">
           <GraphTab taskId={id} />
@@ -584,7 +593,7 @@ function TaskDetailInner() {
           <RetestsTab key={id} taskId={id} />
         </TabsContent>
         <TabsContent value="assets" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <AssetsTab taskId={id} assetRefs={task?.asset_refs} />
+          <AssetsTab taskId={id} assetRefs={task?.non_external_ref_preview} />
         </TabsContent>
         <TabsContent value="credentials" className="mt-0 flex min-h-0 flex-1 flex-col">
           <CredentialsTab taskId={id} />

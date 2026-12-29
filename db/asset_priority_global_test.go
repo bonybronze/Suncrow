@@ -191,6 +191,25 @@ func TestGlobalAssetPriorityQueriesAreCompanyScoped(t *testing.T) {
 	if len(stableHistory) != 1 {
 		t.Fatalf("unchanged recompute wrote %d history rows, want 1", len(stableHistory))
 	}
+	// A job-state transition (stale -> current) is not a business score change
+	// and must not append another identical business snapshot.
+	if _, err := d.Exec(`UPDATE asset_entry_scores SET score_status='stale' WHERE score_id=$1`, firstScoreID); err != nil {
+		t.Fatal(err)
+	}
+	thirdScoreID, err := store.UpsertAssetEntryScore(stable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thirdScoreID != firstScoreID {
+		t.Fatalf("stale recompute returned score %d, want existing %d", thirdScoreID, firstScoreID)
+	}
+	stableHistory, err = store.ListGlobalAssetPriorityHistory(firstScoreID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stableHistory) != 1 {
+		t.Fatalf("stale -> current status change wrote %d history rows, want 1", len(stableHistory))
+	}
 	if _, err := d.Exec(`UPDATE asset_entry_scores SET scored_at=now()+interval '2 days' WHERE score_id=ANY($1::bigint[])`,
 		[]int64{scoreA, scoreB, scoreUnassigned}); err != nil {
 		t.Fatal(err)

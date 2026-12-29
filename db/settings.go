@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"strconv"
 )
@@ -24,6 +25,38 @@ func (d *DB) GetSetting(key string) (value string, ok bool, err error) {
 		}
 	}
 	return value, true, nil
+}
+
+// GetSettings reads a batch of settings in one round trip. Secret values are
+// decrypted with the same rules as GetSetting.
+func (d *DB) GetSettings(keys []string) (map[string]string, error) {
+	return d.GetSettingsCtx(context.Background(), keys)
+}
+
+// GetSettingsCtx is the request-cancellable form of GetSettings.
+func (d *DB) GetSettingsCtx(ctx context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	rows, err := d.QueryContext(ctx, `SELECT key, value FROM settings WHERE key = ANY($1::text[])`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		if c, secret := secretSetting(key); secret {
+			if value, err = openSecret(c, value); err != nil {
+				return nil, err
+			}
+		}
+		out[key] = value
+	}
+	return out, rows.Err()
 }
 
 // sealSetting encrypts the value of a secret setting; other values pass as is.

@@ -148,7 +148,7 @@ export function useSideQuestions(parent: string | null) {
   useEffect(() => {
     if (!open || !parent) return;
     void load();
-    const stopPolling = setVisibleInterval(() => void load(), 2000);
+    const stopPolling = setVisibleInterval(() => void load(), 10_000);
     return stopPolling;
   }, [open, parent, load]);
 

@@ -39,12 +39,18 @@ import { useActiveCompany, useActiveCompanyID } from "@/stores/company/company-s
 
 import { ScanStatusBadge } from "../scan/_components/scan-shared";
 import { IssueStatsCard } from "./_components/issue-stats-card";
-import { dashboardPageReducer, initialDashboardPageState } from "./_state/dashboard-page.reducer";
+import {
+  type DashboardLive,
+  type DashboardOps,
+  type DashboardSystem,
+  dashboardPageReducer,
+  initialDashboardPageState,
+} from "./_state/dashboard-page.reducer";
 
 // ── chart constants ───────────────────────────────────────────────────────────
 
 const dailyTrendConfig = {
-  input: { label: t("Input"), color: "var(--chart-2)" },
+  input: { label: t("Input (uncached)"), color: "var(--chart-2)" },
   output: { label: t("Output"), color: "var(--chart-3)" },
   cacheRead: { label: t("Cache read"), color: "var(--chart-5)" },
 } satisfies ChartConfig;
@@ -227,6 +233,7 @@ export default function DashboardPage() {
   const { tasks, live, system, ops, tokenView } = state;
   const { findings, findingStats, stats, settings, pending, activity } = live;
   const { traffic, assetCounts, llmProfiles, usageStats } = system;
+  const { total: taskTotal, byStatus: tasksByStatus, recent: sortedTasks } = tasks;
   const { tab: tokenTab, days: tokenDays } = tokenView;
   const [riskCal, setRiskCal] = React.useState<RiskCalendarResponse | null>(null);
 
@@ -263,23 +270,21 @@ export default function DashboardPage() {
     };
   }, [companyId]);
 
-  // The task list is the most expensive dashboard source. Poll it independently
-  // so a large history cannot hold back every other dashboard panel.
+  // The server returns a bounded summary: totals, status buckets and five
+  // recent tasks. The dashboard never downloads the full task history.
   React.useEffect(() => {
     let alive = true;
     let loading = false;
-    let signature = "";
     const load = async () => {
       if (loading) return;
       loading = true;
       try {
-        const tr = await api.tasks();
+        const tr = await api.taskSummary();
         if (!alive) return;
-        const nextSignature = JSON.stringify(tr.tasks);
-        if (nextSignature !== signature) {
-          signature = nextSignature;
-          dispatch({ type: "tasksLoaded", tasks: tr.tasks });
-        }
+        dispatch({
+          type: "tasksLoaded",
+          tasks: { total: tr.total, byStatus: tr.by_status, recent: tr.recent },
+        });
       } catch {
         /* transient errors — next poll retries */
       } finally {
@@ -287,14 +292,15 @@ export default function DashboardPage() {
       }
     };
     void load();
-    const stopPolling = setVisibleInterval(load, 5000);
+    const stopPolling = setVisibleInterval(load, 10_000);
     return () => {
       alive = false;
       stopPolling();
     };
   }, []);
 
-  // The remaining fast sources stay batched so one poll causes a single render.
+  // Fast sources are independent: a failed endpoint keeps its previous value
+  // instead of blanking the whole batch.
   React.useEffect(() => {
     let alive = true;
     let loading = false;
@@ -302,28 +308,21 @@ export default function DashboardPage() {
       if (loading) return;
       loading = true;
       try {
-        const [findings, findingStats, stats, settings, pending, activity, tokens] = await Promise.all([
-          api.findings(undefined, company),
+        const [findings, findingStats, stats, pending, activity] = await Promise.allSettled([
+          api.recentFindings(company),
           api.findingStats(company),
-          api.stats(),
-          api.settings(),
+          api.stats(undefined, "status"),
           api.interceptPending(),
           api.activity(undefined, { limit: 30 }),
-          api.tokenStats(),
         ]);
         if (!alive) return;
-        dispatch({
-          type: "liveLoaded",
-          live: {
-            findings,
-            findingStats,
-            stats,
-            settings,
-            pending,
-            activity: activity.items,
-            tokens: tokens.total ?? null,
-          },
-        });
+        const patch: Partial<DashboardLive> = {};
+        if (findings.status === "fulfilled") patch.findings = findings.value;
+        if (findingStats.status === "fulfilled") patch.findingStats = findingStats.value;
+        if (stats.status === "fulfilled") patch.stats = stats.value;
+        if (pending.status === "fulfilled") patch.pending = pending.value;
+        if (activity.status === "fulfilled") patch.activity = activity.value.items;
+        dispatch({ type: "livePatched", patch });
       } catch {
         // Preserve stale data and retry on the next interval.
       } finally {
@@ -338,41 +337,63 @@ export default function DashboardPage() {
     };
   }, [company]);
 
-  // slow poll: traffic, assets, system-static (every 15s)
+  // Settings change rarely; keep them off the 5s hot path.
+  React.useEffect(() => {
+    let alive = true;
+    const load = () => {
+      api
+        .settings()
+        .then((value) => {
+          if (alive) dispatch({ type: "livePatched", patch: { settings: value } });
+        })
+        .catch(() => {
+          /* keep the last known settings */
+        });
+    };
+    void load();
+    const stopPolling = setVisibleInterval(load, 60_000);
+    return () => {
+      alive = false;
+      stopPolling();
+    };
+  }, []);
+
+  // Traffic and asset totals.
   React.useEffect(() => {
     let alive = true;
     const load = async () => {
       try {
-        const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
-          api.traffic(0, 50),
-          api.assetCounts(),
-          api.agents(),
-          api.mcpServers(),
-          api.skills(),
-          api.tools(),
-          api.llmProfiles(),
-          api.usageStats(365),
-        ]);
+        const [traf, counts] = await Promise.allSettled([api.traffic(0, 50), api.assetCounts()]);
         if (!alive) return;
-        dispatch({
-          type: "systemLoaded",
-          system: {
-            traffic: traf.exchanges ?? [],
-            assetCounts: counts ?? {},
-            agents: agentList,
-            mcpServers: mcpList,
-            skills: skillList,
-            tools: toolList,
-            llmProfiles: profileList,
-            usageStats: usage,
-          },
-        });
+        const patch: Partial<DashboardSystem> = {};
+        if (traf.status === "fulfilled") patch.traffic = traf.value.exchanges ?? [];
+        if (counts.status === "fulfilled") patch.assetCounts = counts.value ?? {};
+        dispatch({ type: "systemPatched", patch });
       } catch {
         /* transient errors */
       }
     };
     void load();
-    const stopPolling = setVisibleInterval(load, 15000);
+    const stopPolling = setVisibleInterval(load, 15_000);
+    return () => {
+      alive = false;
+      stopPolling();
+    };
+  }, []);
+
+  // LLM usage and profiles are larger, slower-moving payloads.
+  React.useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const [profileList, usage] = await Promise.allSettled([api.llmProfiles(), api.usageStats(365)]);
+      if (!alive) return;
+      const patch: Partial<DashboardSystem> = {};
+      if (profileList.status === "fulfilled") patch.llmProfiles = profileList.value;
+      if (usage.status === "fulfilled") patch.usageStats = usage.value;
+      dispatch({ type: "systemPatched", patch });
+    };
+    void load();
+    const stopPolling = setVisibleInterval(load, 60_000);
     return () => {
       alive = false;
       stopPolling();
@@ -395,17 +416,18 @@ export default function DashboardPage() {
           api.proxyCoverage(companyId ?? undefined),
         ]);
         if (!alive) return;
-        dispatch({
-          type: "opsLoaded",
-          ops: {
-            assetOverview: assetOverview.status === "fulfilled" ? assetOverview.value : null,
-            scanNodes: nodes.status === "fulfilled" ? (nodes.value.nodes ?? []) : [],
-            scanNodeStats: nodes.status === "fulfilled" ? (nodes.value.stats ?? null) : null,
-            scanJobs: jobs.status === "fulfilled" ? (jobs.value.jobs ?? []) : [],
-            scanJobTotal: jobs.status === "fulfilled" ? (jobs.value.total ?? 0) : 0,
-            proxyCoverage: coverage.status === "fulfilled" ? coverage.value : null,
-          },
-        });
+        const patch: Partial<DashboardOps> = {};
+        if (assetOverview.status === "fulfilled") patch.assetOverview = assetOverview.value;
+        if (nodes.status === "fulfilled") {
+          patch.scanNodes = nodes.value.nodes ?? [];
+          patch.scanNodeStats = nodes.value.stats ?? null;
+        }
+        if (jobs.status === "fulfilled") {
+          patch.scanJobs = jobs.value.jobs ?? [];
+          patch.scanJobTotal = jobs.value.total ?? 0;
+        }
+        if (coverage.status === "fulfilled") patch.proxyCoverage = coverage.value;
+        dispatch({ type: "opsPatched", patch });
       } finally {
         loading = false;
       }
@@ -420,32 +442,7 @@ export default function DashboardPage() {
 
   // ── derived ───────────────────────────────────────────────────────────────
 
-  const tasksByStatus = React.useMemo(() => {
-    const m: Record<string, number> = {};
-    for (const t of tasks) m[t.status] = (m[t.status] ?? 0) + 1;
-    return m;
-  }, [tasks]);
-
-  const findingsBySev = React.useMemo(() => {
-    const m = { critical: 0, high: 0, medium: 0, low: 0 };
-    for (const f of findings) {
-      if (f.severity in m) m[f.severity as keyof typeof m]++;
-    }
-    return m;
-  }, [findings]);
-
-  const sortedTasks = React.useMemo(
-    () =>
-      [...tasks]
-        .sort((a, b) => (b.last_activity_unix ?? b.created_unix ?? 0) - (a.last_activity_unix ?? a.created_unix ?? 0))
-        .slice(0, 5),
-    [tasks],
-  );
-
-  const recentFindings = React.useMemo(
-    () => [...findings].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)).slice(0, 8),
-    [findings],
-  );
+  const recentFindings = findings;
 
   const recentActivity = React.useMemo(
     () =>
@@ -495,10 +492,10 @@ export default function DashboardPage() {
 
   const risk = React.useMemo(() => {
     const severity = {
-      critical: findingStats?.critical ?? findingsBySev.critical,
-      high: findingStats?.high ?? findingsBySev.high,
-      medium: findingStats?.medium ?? findingsBySev.medium,
-      low: findingStats?.low ?? findingsBySev.low,
+      critical: findingStats?.critical ?? 0,
+      high: findingStats?.high ?? 0,
+      medium: findingStats?.medium ?? 0,
+      low: findingStats?.low ?? 0,
     };
     const segments = [
       { key: "critical", label: t("Critical"), count: severity.critical, color: "var(--destructive)" },
@@ -534,7 +531,7 @@ export default function DashboardPage() {
         return `${segment.color} ${start}deg ${end}deg`;
       });
     return { segments: withShare, total, background: `conic-gradient(${stops.join(", ")})` };
-  }, [findingsBySev, findingStats]);
+  }, [findingStats]);
 
   const triage = React.useMemo(() => {
     if (!findingStats) return null;
@@ -563,10 +560,7 @@ export default function DashboardPage() {
       },
     ];
   }, [findingStats]);
-  const findings24h = React.useMemo(
-    () => findings.filter((finding) => Date.now() - Date.parse(finding.ts) < 86_400_000).length,
-    [findings],
-  );
+  const findings24h = findingStats?.last_24h ?? 0;
 
   const resourceNode = React.useMemo(
     () =>
@@ -710,7 +704,7 @@ export default function DashboardPage() {
       const bucket = buckets.get(d.date);
       if (!bucket) continue;
       if (tokenTab !== "all" && (profileIdByName.get(d.profile_name) ?? defaultProfileId) !== tokenTab) continue;
-      bucket.input += d.input_tokens;
+      bucket.input += Math.max(0, d.input_tokens - d.cache_read_tokens);
       bucket.output += d.output_tokens;
       bucket.cacheRead += d.cache_read_tokens;
     }
@@ -1143,7 +1137,7 @@ export default function DashboardPage() {
             </div>
             <div className="flex items-baseline gap-1.5">
               <span className="text-2xl font-semibold tabular-nums">{tasksByStatus.running ?? 0}</span>
-              <span className="text-xs text-muted-foreground">/ {tasks.length}</span>
+              <span className="text-xs text-muted-foreground">/ {taskTotal}</span>
             </div>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px]">
@@ -1156,7 +1150,7 @@ export default function DashboardPage() {
             {(tasksByStatus.done ?? 0) > 0 && (
               <span className="text-emerald-400">{t("Completed {count}", { count: tasksByStatus.done })}</span>
             )}
-            {tasks.length === 0 && <span className="text-muted-foreground">{t("No tasks")}</span>}
+            {taskTotal === 0 && <span className="text-muted-foreground">{t("No tasks")}</span>}
           </CardContent>
         </Card>
 
@@ -1166,13 +1160,13 @@ export default function DashboardPage() {
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <BugIcon className="size-3" /> {t("Confirmed findings")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{findings.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{findingStats?.total ?? 0}</div>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2.5 text-[10px]">
-            <span className="text-rose-500">{t("Critical {count}", { count: findingsBySev.critical })}</span>
-            <span className="text-red-400">{t("High {count}", { count: findingsBySev.high })}</span>
-            <span className="text-amber-400">{t("Medium {count}", { count: findingsBySev.medium })}</span>
-            <span className="text-slate-400">{t("Low {count}", { count: findingsBySev.low })}</span>
+            <span className="text-rose-500">{t("Critical {count}", { count: findingStats?.critical ?? 0 })}</span>
+            <span className="text-red-400">{t("High {count}", { count: findingStats?.high ?? 0 })}</span>
+            <span className="text-amber-400">{t("Medium {count}", { count: findingStats?.medium ?? 0 })}</span>
+            <span className="text-slate-400">{t("Low {count}", { count: findingStats?.low ?? 0 })}</span>
           </CardContent>
         </Card>
 
@@ -1596,7 +1590,7 @@ export default function DashboardPage() {
             {t("Tasks")}
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-[10px] text-muted-foreground">{t("{count} tasks", { count: tasks.length })}</span>
+            <span className="text-[10px] text-muted-foreground">{t("{count} tasks", { count: taskTotal })}</span>
             <Link
               href="/function/tasks"
               className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"

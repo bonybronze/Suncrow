@@ -1,22 +1,17 @@
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type {
   Activity,
-  Agent,
   AssetOverview,
   Finding,
   FindingStats,
   InterceptPending,
   LLMProfile,
-  MCPServer,
   ProxyCoverageResponse,
   ScanJob,
   ScanNode,
   Settings,
-  SkillItem,
   Stats,
   Task,
-  TokenTotal,
-  Tool,
   TrafficExchange,
   UsageStats,
 } from "@/lib/types";
@@ -33,19 +28,20 @@ export type DashboardLive = {
   settings: Settings | null;
   pending: InterceptPending[];
   activity: Activity[];
-  tokens: TokenTotal | null;
 };
 
 /** Slow-poll sources (every 15s): traffic, assets and mostly static system config. */
 export type DashboardSystem = {
   traffic: TrafficExchange[];
   assetCounts: Record<string, number>;
-  agents: Agent[];
-  mcpServers: MCPServer[];
-  skills: SkillItem[];
-  tools: Tool[];
   llmProfiles: LLMProfile[];
   usageStats: UsageStats | null;
+};
+
+export type DashboardTasks = {
+  total: number;
+  byStatus: Record<string, number>;
+  recent: Task[];
 };
 
 /** Operational sources: scan plane, coverage and asset-level rollups. */
@@ -64,8 +60,7 @@ export type TokenView = {
 };
 
 export type DashboardPageState = {
-  /** Polled on its own: the task list is the most expensive source. */
-  tasks: Task[];
+  tasks: DashboardTasks;
   live: DashboardLive;
   system: DashboardSystem;
   ops: DashboardOps;
@@ -73,14 +68,14 @@ export type DashboardPageState = {
 };
 
 export type DashboardPageAction =
-  | { type: "tasksLoaded"; tasks: Task[] }
-  | { type: "liveLoaded"; live: DashboardLive }
-  | { type: "systemLoaded"; system: DashboardSystem }
-  | { type: "opsLoaded"; ops: DashboardOps }
+  | { type: "tasksLoaded"; tasks: DashboardTasks }
+  | { type: "livePatched"; patch: Partial<DashboardLive> }
+  | { type: "systemPatched"; patch: Partial<DashboardSystem> }
+  | { type: "opsPatched"; patch: Partial<DashboardOps> }
   | { type: "tokenViewChanged"; patch: Partial<TokenView> };
 
 export const initialDashboardPageState: DashboardPageState = {
-  tasks: [],
+  tasks: { total: 0, byStatus: {}, recent: [] },
   live: {
     findings: [],
     findingStats: null,
@@ -88,15 +83,10 @@ export const initialDashboardPageState: DashboardPageState = {
     settings: null,
     pending: [],
     activity: [],
-    tokens: null,
   },
   system: {
     traffic: [],
     assetCounts: {},
-    agents: [],
-    mcpServers: [],
-    skills: [],
-    tools: [],
     llmProfiles: [],
     usageStats: null,
   },
@@ -114,15 +104,19 @@ export const initialDashboardPageState: DashboardPageState = {
 export function dashboardPageReducer(state: DashboardPageState, action: DashboardPageAction): DashboardPageState {
   switch (action.type) {
     case "tasksLoaded":
-      return action.tasks === state.tasks ? state : { ...state, tasks: action.tasks };
-    case "liveLoaded":
-      return JSON.stringify(action.live) === JSON.stringify(state.live) ? state : { ...state, live: action.live };
-    case "systemLoaded":
-      return JSON.stringify(action.system) === JSON.stringify(state.system)
-        ? state
-        : { ...state, system: action.system };
-    case "opsLoaded":
-      return JSON.stringify(action.ops) === JSON.stringify(state.ops) ? state : { ...state, ops: action.ops };
+      return JSON.stringify(action.tasks) === JSON.stringify(state.tasks) ? state : { ...state, tasks: action.tasks };
+    case "livePatched": {
+      const live = { ...state.live, ...action.patch };
+      return JSON.stringify(live) === JSON.stringify(state.live) ? state : { ...state, live };
+    }
+    case "systemPatched": {
+      const system = { ...state.system, ...action.patch };
+      return JSON.stringify(system) === JSON.stringify(state.system) ? state : { ...state, system };
+    }
+    case "opsPatched": {
+      const ops = { ...state.ops, ...action.patch };
+      return JSON.stringify(ops) === JSON.stringify(state.ops) ? state : { ...state, ops };
+    }
     case "tokenViewChanged":
       return setSlice(state, "tokenView", mergePatch(state.tokenView, action.patch));
   }

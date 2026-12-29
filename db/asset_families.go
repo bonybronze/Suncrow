@@ -75,7 +75,7 @@ func (s *AssetStore) ListAssetFamilies(ctx context.Context, companyID int64, una
 		offset = 0
 	}
 	where := []string{
-		"COALESCE(quality,'ok') = 'ok'",
+		"quality = 'ok'",
 		"type IN ('root_domain','subdomain','service','endpoint')",
 		"COALESCE(NULLIF(root_domain,''), NULLIF(domain,''), '') <> ''",
 	}
@@ -175,7 +175,7 @@ FROM keys k
 LEFT JOIN LATERAL (
     SELECT a.ip
     FROM assets a
-    WHERE COALESCE(a.quality,'ok')='ok'
+    WHERE a.quality='ok'
       AND COALESCE(a.ip,'')<>''
       AND a.type IN ('root_domain','subdomain','service','endpoint')
       AND (a.root_domain = k.key OR a.domain = k.key)`+directWhere+`
@@ -183,7 +183,7 @@ LEFT JOIN LATERAL (
     SELECT i.ip
     FROM assets i
     WHERE i.type='ip'
-      AND COALESCE(i.quality,'ok')='ok'
+      AND i.quality='ok'
       AND COALESCE(i.ip,'')<>''`+ipWhere+`
       AND EXISTS (
         SELECT 1 FROM unnest(i.bound_domains) bd
@@ -223,7 +223,7 @@ func (s *AssetStore) GetAssetFamily(ctx context.Context, companyID int64, unassi
 		if alias != "" {
 			tableAlias = strings.TrimSuffix(alias, ".")
 		}
-		where := `COALESCE(` + alias + `quality,'ok') = 'ok'
+		where := alias + `quality = 'ok'
 AND ` + alias + `type IN ('root_domain','subdomain','service','endpoint')
 AND (` + alias + `root_domain = $1 OR ` + alias + `domain = $1)
 AND NOT ` + assetArchivedPredicateSQL(tableAlias)
@@ -322,7 +322,7 @@ WHERE `+familyWhere+` AND COALESCE(ip,'') <> ''`, args...)
 	}
 	ipArgs := []any{marshalStringArray(ips), key}
 	ipWhere := `type='ip'
-AND COALESCE(quality,'ok') = 'ok'
+AND quality = 'ok'
 AND COALESCE(ip,'') <> ''
 AND (
     ip = ANY($1::text[])

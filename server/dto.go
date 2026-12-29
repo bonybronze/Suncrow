@@ -92,7 +92,10 @@ type PlanningDTO struct {
 // compute references.
 type TaskDetailDTO struct {
 	TaskDTO
-	AssetRefs []TaskAssetRefDTO `json:"asset_refs,omitempty"`
+	AssetRefTotal            int               `json:"asset_ref_total"`
+	NonExternalAssetRefCount int               `json:"non_external_asset_ref_count"`
+	NonExternalRefPreview    []TaskAssetRefDTO `json:"non_external_ref_preview,omitempty"`
+	AssetRefs                []TaskAssetRefDTO `json:"asset_refs,omitempty"`
 }
 
 type TaskAssetRefDTO struct {
@@ -442,6 +445,18 @@ type FindingDTO struct {
 	Assets          []FindingAssetDTO `json:"assets,omitempty"`
 	AssetRefs       []AssetRefDTO     `json:"asset_refs,omitempty"`
 	TS              string            `json:"ts"`
+}
+
+// FindingCompactDTO is the small projection used by dashboard "recent
+// findings" lists. It omits assets, evidence, reports and case attachments.
+type FindingCompactDTO struct {
+	ID              string `json:"id"`
+	Severity        string `json:"severity"`
+	VulnClass       string `json:"vulnclass"`
+	Name            string `json:"name,omitempty"`
+	Summary         string `json:"summary"`
+	TaskDescription string `json:"task_description,omitempty"`
+	TS              string `json:"ts"`
 }
 
 // taskModeOrDefault keeps legacy tasks (empty task_mode) on goal semantics.

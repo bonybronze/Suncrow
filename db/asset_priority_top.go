@@ -20,7 +20,7 @@ func (s *AssetStore) TopPriorityAssets(companyID int64, limit int) ([]*Asset, er
 	scored := true
 	filter := AssetListFilter{Scored: &scored}
 	args := []any{companyID}
-	where := filter.appendWhere("company_id = $1 AND COALESCE(quality,'ok') = 'ok'", &args)
+	where := filter.appendWhere("company_id = $1 AND quality = 'ok'", &args)
 	q := assetSelectCols + assetPriorityJoin(sort, filter) + " WHERE " + where + pageClauseSorted(&args, limit, 0, sort)
 	rows, err := s.db.Query(q, args...)
 	if err != nil {

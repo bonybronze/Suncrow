@@ -1744,19 +1744,42 @@ func (s *ExplorationStore) settleIntentClaimResult(id int64, token string, res s
 
 // Stats returns node counts grouped by kind (for dashboard).
 func (s *ExplorationStore) Stats() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT kind, count(*) FROM exploration_nodes WHERE exploration_id=$1 GROUP BY kind`, s.expID)
+	byKindState, err := s.StatsByKindState()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for kind, states := range byKindState {
+		for _, count := range states {
+			out[kind] += count
+		}
+	}
+	return out, nil
+}
+
+// StatsByKindState returns node counts without loading node payloads.
+func (s *ExplorationStore) StatsByKindState() (map[string]map[string]int, error) {
+	rows, err := s.db.Query(`
+SELECT kind, state, count(*)
+FROM exploration_nodes
+WHERE exploration_id=$1
+GROUP BY kind, state`, s.expID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]int{}
+	out := map[string]map[string]int{}
 	for rows.Next() {
 		var k string
+		var state string
 		var c int
-		if err := rows.Scan(&k, &c); err != nil {
+		if err := rows.Scan(&k, &state, &c); err != nil {
 			return nil, err
 		}
-		out[k] = c
+		if out[k] == nil {
+			out[k] = map[string]int{}
+		}
+		out[k][state] = c
 	}
 	return out, rows.Err()
 }
@@ -1985,6 +2008,79 @@ func (d *DB) TaskListMetricsAll() (map[int64]TaskListMetrics, error) {
 		out[explorationID] = metrics
 	}
 	return out, rows.Err()
+}
+
+// TaskListMetricsByTasks returns list aggregates only for the requested
+// explorations. Task list pagination uses this so the five lateral lookups run
+// for one page instead of every historical task.
+func (d *DB) TaskListMetricsByTasks(expIDs []int64) (map[int64]TaskListMetrics, error) {
+	return d.TaskListMetricsByTasksCtx(context.Background(), expIDs)
+}
+
+func (d *DB) TaskListMetricsByTasksCtx(ctx context.Context, expIDs []int64) (map[int64]TaskListMetrics, error) {
+	out := map[int64]TaskListMetrics{}
+	if len(expIDs) == 0 {
+		return out, nil
+	}
+	rows, err := d.QueryContext(ctx, taskListMetricsQuery+` AND task.exploration_id = ANY($1::bigint[])`, int64Array(expIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		explorationID, metrics, err := scanTaskListMetrics(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[explorationID] = metrics
+	}
+	return out, rows.Err()
+}
+
+// TaskListMetricsRecent returns metrics for a bounded set of tasks whose last
+// persisted activity (or creation time) is newest. The dashboard summary uses
+// it to pick a small recent-task list without scanning every task's activity.
+func (d *DB) TaskListMetricsRecent(limit int) (map[int64]TaskListMetrics, error) {
+	return d.TaskListMetricsRecentCtx(context.Background(), limit)
+}
+
+func (d *DB) TaskListMetricsRecentCtx(ctx context.Context, limit int) (map[int64]TaskListMetrics, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := d.QueryContext(ctx, `
+		SELECT task.exploration_id
+		FROM tasks task
+		LEFT JOIN LATERAL (
+			SELECT EXTRACT(EPOCH FROM activity.created_at)::bigint AS created_at
+			FROM activity
+			WHERE activity.exploration_id = task.exploration_id
+			ORDER BY activity.created_at DESC
+			LIMIT 1
+		) latest_activity ON true
+		WHERE task.deleted_at IS NULL
+		ORDER BY GREATEST(COALESCE(latest_activity.created_at, 0),
+		                  EXTRACT(EPOCH FROM task.created_at)::bigint) DESC,
+		         task.id DESC
+		LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	var expIDs []int64
+	for rows.Next() {
+		var expID int64
+		if err := rows.Scan(&expID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		expIDs = append(expIDs, expID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	return d.TaskListMetricsByTasksCtx(ctx, expIDs)
 }
 
 // TaskListMetrics returns the same aggregates for the one live task of

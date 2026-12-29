@@ -74,7 +74,7 @@ FROM (
            a.id
     FROM assets a
     WHERE a.company_id = $1
-      AND COALESCE(a.quality, 'ok') = 'ok'
+      AND a.quality = 'ok'
       AND (a.favicon_url ~ '^https?://' OR a.url ~ '^https?://')
 
     UNION ALL

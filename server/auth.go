@@ -458,7 +458,7 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 			writeErr(w, 401, "Unauthorized")
 			return
 		}
-		p, err := s.authenticate(tok)
+		p, err := s.authenticateCtx(r.Context(), tok)
 		if err != nil {
 			writeErr(w, 401, "token is invalid or expired")
 			return

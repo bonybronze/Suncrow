@@ -48,7 +48,7 @@ WITH scoped AS (
                  AND t.deleted_at IS NULL
            ) AS has_live_task
     FROM assets a
-    WHERE COALESCE(a.quality,'ok')='ok'
+    WHERE a.quality='ok'
       AND NOT `+assetArchivedPredicateSQL("a")+`
       AND ($1::bigint = 0 OR a.company_id = $1)
       AND (NOT $2::boolean OR a.company_id IS NULL)

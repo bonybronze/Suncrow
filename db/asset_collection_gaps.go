@@ -335,7 +335,7 @@ WHERE r.archived_at IS NULL AND r.merged_into_ref_id IS NULL
 
 	if err := appendQuery(`
 SELECT r.owner_scope_id, r.id, a.type, `+entityName+`
-`+baseFrom+` AND COALESCE(a.quality,'ok')='suspicious'`, func(row interface{ Scan(...any) error }) (detectedAssetGap, error) {
+`+baseFrom+` AND a.quality='suspicious'`, func(row interface{ Scan(...any) error }) (detectedAssetGap, error) {
 		var gap detectedAssetGap
 		err := row.Scan(&gap.OwnerScopeID, &gap.AssetRefID, &gap.EntityKind, &gap.EntityName)
 		gap.Plane, gap.GapCode, gap.Reason, gap.Action = AssetPlaneExternal, "quality_suspicious", "needs_manual_confirmation", "manual_fix"

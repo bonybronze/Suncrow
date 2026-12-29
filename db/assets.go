@@ -1649,7 +1649,7 @@ func (s *AssetStore) QueryByTypeSorted(typ string, limit, offset int, sort Asset
 		offset = 0
 	}
 	args := []any{typ}
-	where := filter.appendWhere("type = $1 AND COALESCE(quality,'ok') = 'ok'", &args)
+	where := filter.appendWhere("type = $1 AND quality = 'ok'", &args)
 	q := assetSelectCols + assetPriorityJoin(sort, filter) + " WHERE " + where + pageClauseSorted(&args, limit, offset, sort)
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -1663,7 +1663,7 @@ func (s *AssetStore) QueryByTypeSorted(typ string, limit, offset int, sort Asset
 func (s *AssetStore) CountByType(typ string, filters ...AssetListFilter) (int, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{typ}
-	where := filter.appendWhere("type = $1 AND COALESCE(quality,'ok') = 'ok'", &args)
+	where := filter.appendWhere("type = $1 AND quality = 'ok'", &args)
 	var n int
 	err := s.db.QueryRow("SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
 	return n, err
@@ -1680,7 +1680,7 @@ func (s *AssetStore) QueryByCompany(companyID int64, typ string, limit, offset i
 func (s *AssetStore) QueryByCompanySorted(companyID int64, typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{companyID}
-	where := "company_id = $1 AND COALESCE(quality,'ok') = 'ok'"
+	where := "company_id = $1 AND quality = 'ok'"
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(` AND type = $%d`, len(args))
@@ -1698,7 +1698,7 @@ func (s *AssetStore) QueryByCompanySorted(companyID int64, typ string, limit, of
 func (s *AssetStore) CountByCompany(companyID int64, typ string, filters ...AssetListFilter) (int, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{companyID}
-	where := "company_id = $1 AND COALESCE(quality,'ok') = 'ok'"
+	where := "company_id = $1 AND quality = 'ok'"
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(` AND type = $%d`, len(args))
@@ -1719,7 +1719,7 @@ func (s *AssetStore) QueryUnassigned(typ string, limit, offset int) ([]*Asset, e
 func (s *AssetStore) QueryUnassignedSorted(typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{}
-	where := "company_id IS NULL AND COALESCE(quality,'ok') = 'ok'"
+	where := "company_id IS NULL AND quality = 'ok'"
 	if typ != "" {
 		args = append(args, typ)
 		where += ` AND type = $1`
@@ -1738,7 +1738,7 @@ func (s *AssetStore) QueryUnassignedSorted(typ string, limit, offset int, sort A
 func (s *AssetStore) CountUnassigned(typ string, filters ...AssetListFilter) (int, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{}
-	where := "company_id IS NULL AND COALESCE(quality,'ok') = 'ok'"
+	where := "company_id IS NULL AND quality = 'ok'"
 	if typ != "" {
 		args = append(args, typ)
 		where += ` AND type = $1`
@@ -1776,7 +1776,7 @@ func (s *AssetStore) QueryByTask(taskID int64, typ string, limit, offset int) ([
 func (s *AssetStore) QueryByTaskSorted(taskID int64, typ string, limit, offset int, sort AssetSort, filters ...AssetListFilter) ([]*Asset, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{taskID}
-	where := "$1 = ANY(task_ids) AND COALESCE(quality,'ok') = 'ok'"
+	where := "$1 = ANY(task_ids) AND quality = 'ok'"
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(` AND type = $%d`, len(args))
@@ -1801,7 +1801,7 @@ func (s *AssetStore) QueryByTaskSorted(taskID int64, typ string, limit, offset i
 func (s *AssetStore) CountByTask(taskID int64, typ string, filters ...AssetListFilter) (int, error) {
 	filter := firstAssetListFilter(filters)
 	args := []any{taskID}
-	where := "$1 = ANY(task_ids) AND COALESCE(quality,'ok') = 'ok'"
+	where := "$1 = ANY(task_ids) AND quality = 'ok'"
 	if typ != "" {
 		args = append(args, typ)
 		where += fmt.Sprintf(` AND type = $%d`, len(args))
@@ -1813,7 +1813,7 @@ func (s *AssetStore) CountByTask(taskID int64, typ string, filters ...AssetListF
 }
 
 func (s *AssetStore) CountsByTypeForTask(taskID int64) (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE $1 = ANY(task_ids) AND COALESCE(quality,'ok') = 'ok' GROUP BY type`, taskID)
+	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE $1 = ANY(task_ids) AND quality = 'ok' GROUP BY type`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -2086,7 +2086,7 @@ func (s *AssetStore) DeleteByIDs(ids []int64) (int64, error) {
 
 // CountsByType returns asset counts per type.
 func (s *AssetStore) CountsByType() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE COALESCE(quality,'ok') = 'ok' AND NOT ` + assetArchivedPredicateSQL("assets") + ` GROUP BY type`)
+	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE quality = 'ok' AND NOT ` + assetArchivedPredicateSQL("assets") + ` GROUP BY type`)
 	if err != nil {
 		return nil, err
 	}
@@ -2097,7 +2097,7 @@ func (s *AssetStore) CountsByType() (map[string]int, error) {
 // CountsByTypeForCompany returns asset counts per type for one company.
 func (s *AssetStore) CountsByTypeForCompany(companyID int64) (map[string]int, error) {
 	rows, err := s.db.Query(
-		`SELECT type, COUNT(*) FROM assets WHERE company_id = $1 AND COALESCE(quality,'ok') = 'ok' AND NOT `+assetArchivedPredicateSQL("assets")+` GROUP BY type`,
+		`SELECT type, COUNT(*) FROM assets WHERE company_id = $1 AND quality = 'ok' AND NOT `+assetArchivedPredicateSQL("assets")+` GROUP BY type`,
 		companyID,
 	)
 	if err != nil {
@@ -2110,7 +2110,7 @@ func (s *AssetStore) CountsByTypeForCompany(companyID int64) (map[string]int, er
 // CountsByTypeUnassigned returns per-type counts for assets with no company.
 func (s *AssetStore) CountsByTypeUnassigned() (map[string]int, error) {
 	rows, err := s.db.Query(
-		`SELECT type, COUNT(*) FROM assets WHERE company_id IS NULL AND COALESCE(quality,'ok') = 'ok' AND NOT ` + assetArchivedPredicateSQL("assets") + ` GROUP BY type`,
+		`SELECT type, COUNT(*) FROM assets WHERE company_id IS NULL AND quality = 'ok' AND NOT ` + assetArchivedPredicateSQL("assets") + ` GROUP BY type`,
 	)
 	if err != nil {
 		return nil, err
@@ -2258,7 +2258,7 @@ LIMIT 8`, args...)
 }
 
 func assetOverviewScope(companyID int64, unassigned bool) (string, []any) {
-	where := "COALESCE(quality,'ok') = 'ok' AND NOT " + assetArchivedPredicateSQL("assets")
+	where := "quality = 'ok' AND NOT " + assetArchivedPredicateSQL("assets")
 	var args []any
 	switch {
 	case companyID > 0:

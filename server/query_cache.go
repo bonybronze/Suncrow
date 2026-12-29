@@ -30,7 +30,7 @@ func (s *Server) cachedJSONRead(
 	if s.m != nil && s.m.pg != nil {
 		value, err := s.m.pg.CurrentDataVersion(ctx)
 		if err != nil {
-			return nil, err
+			return load()
 		}
 		version = value
 	}

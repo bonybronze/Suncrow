@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { api } from "@/lib/api";
+import { setVisibleInterval } from "@/lib/polling";
 import type { ExportJob } from "@/lib/types";
 
 export const EXPORT_JOBS_REFRESH_EVENT = "suncrow:export-jobs-refresh";
@@ -49,25 +50,15 @@ export function ExportJobsProvider({ children }: { readonly children: React.Reac
 
   React.useEffect(() => {
     alive.current = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = () => {
-      if (!alive.current) return;
-      timer = setTimeout(
-        async () => {
-          await refresh();
-          schedule();
-        },
-        active ? 2_000 : 20_000,
-      );
-    };
     const onFocus = () => void refresh();
     const onChange = () => void refresh();
-    void refresh().finally(schedule);
+    void refresh();
+    const stopPolling = setVisibleInterval(refresh, active ? 2_000 : 60_000);
     window.addEventListener("focus", onFocus);
     window.addEventListener(EXPORT_JOBS_REFRESH_EVENT, onChange);
     return () => {
       alive.current = false;
-      if (timer) clearTimeout(timer);
+      stopPolling();
       window.removeEventListener("focus", onFocus);
       window.removeEventListener(EXPORT_JOBS_REFRESH_EVENT, onChange);
     };

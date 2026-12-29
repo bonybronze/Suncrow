@@ -86,18 +86,46 @@ ON CONFLICT (asset_ref_id, entry_kind, entry_key, model_version) DO NOTHING`,
 		input.AssetID, input.EntryKind, input.EntryKey, input.ModelVersion); err != nil {
 		return 0, err
 	}
+	var assetRefID int64
+	err = tx.QueryRow(`SELECT r.id FROM asset_refs r WHERE r.plane='external' AND r.local_id=$1`, input.AssetID).Scan(&assetRefID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("external asset reference missing for asset %d", input.AssetID)
+	}
+	if err != nil {
+		return 0, err
+	}
 	var scoreID int64
+	var businessChanged bool
 	err = tx.QueryRow(`
+SELECT score_id,
+       (priority_score IS DISTINCT FROM $2::double precision
+        OR priority_band IS DISTINCT FROM $3
+        OR confidence IS DISTINCT FROM $4::double precision
+        OR profile_completeness IS DISTINCT FROM $5::double precision
+        OR profile_status IS DISTINCT FROM $6
+        OR components_json IS DISTINCT FROM $7::jsonb
+        OR reasons_json IS DISTINCT FROM $8::jsonb
+        OR missing_data_json IS DISTINCT FROM $9::jsonb
+        OR model_version IS DISTINCT FROM $10
+        OR profile_model_version IS DISTINCT FROM $11
+        OR evidence_updated_at IS DISTINCT FROM $12::timestamptz
+        OR score_basis IS DISTINCT FROM NULLIF($13, ''))
+FROM asset_entry_scores
+WHERE asset_ref_id=$1 AND entry_kind=$14 AND entry_key=$15
+FOR UPDATE`, assetRefID, input.PriorityScore, input.PriorityBand, input.Confidence,
+		input.ProfileCompleteness, input.ProfileStatus, string(components), string(reasons),
+		string(missing), input.ModelVersion, input.ProfileModelVersion, input.EvidenceUpdatedAt,
+		input.ScoreBasis, input.EntryKind, input.EntryKey).Scan(&scoreID, &businessChanged)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRow(`
 INSERT INTO asset_entry_scores(
     asset_ref_id, entry_kind, entry_key, priority_score, priority_band,
     confidence, profile_completeness, profile_status, score_status,
     components_json, reasons_json, missing_data_json, model_version,
     profile_model_version, evidence_updated_at, score_basis, scored_at
 )
-SELECT r.id, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb,
-       $12::jsonb, $13, $14, $15, NULLIF($16, ''), now()
-FROM asset_refs r
-WHERE r.plane='external' AND r.local_id=$1
+VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb,
+       $13, $14, $15, NULLIF($16, ''), now())
 ON CONFLICT (asset_ref_id, entry_kind, entry_key) DO UPDATE SET
     priority_score=EXCLUDED.priority_score,
     priority_band=EXCLUDED.priority_band,
@@ -113,56 +141,47 @@ ON CONFLICT (asset_ref_id, entry_kind, entry_key) DO UPDATE SET
     evidence_updated_at=EXCLUDED.evidence_updated_at,
     score_basis=EXCLUDED.score_basis,
     scored_at=now()
-WHERE (asset_entry_scores.priority_score, asset_entry_scores.priority_band,
-       asset_entry_scores.confidence, asset_entry_scores.profile_completeness,
-       asset_entry_scores.profile_status, asset_entry_scores.score_status,
-       asset_entry_scores.components_json, asset_entry_scores.reasons_json,
-       asset_entry_scores.missing_data_json, asset_entry_scores.model_version,
-       asset_entry_scores.profile_model_version, asset_entry_scores.evidence_updated_at,
-       asset_entry_scores.score_basis)
-  IS DISTINCT FROM
-      (EXCLUDED.priority_score, EXCLUDED.priority_band,
-       EXCLUDED.confidence, EXCLUDED.profile_completeness,
-       EXCLUDED.profile_status, EXCLUDED.score_status,
-       EXCLUDED.components_json, EXCLUDED.reasons_json,
-       EXCLUDED.missing_data_json, EXCLUDED.model_version,
-       EXCLUDED.profile_model_version, EXCLUDED.evidence_updated_at,
-       EXCLUDED.score_basis)
-RETURNING score_id`, input.AssetID, input.EntryKind, input.EntryKey, input.PriorityScore,
-		input.PriorityBand, input.Confidence, input.ProfileCompleteness, input.ProfileStatus,
-		input.ScoreStatus, components, reasons, missing, input.ModelVersion,
-		input.ProfileModelVersion, input.EvidenceUpdatedAt, input.ScoreBasis).Scan(&scoreID)
-	if errors.Is(err, sql.ErrNoRows) {
-		// The conflict target exists with identical content: reuse it and do
-		// not append another copy of the same snapshot to the history table.
-		err = tx.QueryRow(`
-SELECT es.score_id FROM asset_entry_scores es
-JOIN asset_refs r ON r.id=es.asset_ref_id
-WHERE r.plane='external' AND r.local_id=$1 AND es.entry_kind=$2 AND es.entry_key=$3`,
-			input.AssetID, input.EntryKind, input.EntryKey).Scan(&scoreID)
-		if err == nil {
-			if err := tx.Commit(); err != nil {
-				return 0, err
-			}
-			return scoreID, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+RETURNING score_id`, assetRefID, input.EntryKind, input.EntryKey, input.PriorityScore,
+			input.PriorityBand, input.Confidence, input.ProfileCompleteness, input.ProfileStatus,
+			input.ScoreStatus, string(components), string(reasons), string(missing), input.ModelVersion,
+			input.ProfileModelVersion, input.EvidenceUpdatedAt, input.ScoreBasis).Scan(&scoreID)
+		if err != nil {
 			return 0, err
 		}
-		return 0, fmt.Errorf("external asset reference missing for asset %d", input.AssetID)
-	}
-	if err != nil {
+		businessChanged = true
+	} else if err != nil {
+		return 0, err
+	} else if businessChanged {
+		if _, err := tx.Exec(`
+UPDATE asset_entry_scores SET
+    priority_score=$2, priority_band=$3, confidence=$4, profile_completeness=$5,
+    profile_status=$6, score_status=$7, components_json=$8::jsonb, reasons_json=$9::jsonb,
+    missing_data_json=$10::jsonb, model_version=$11, profile_model_version=$12,
+    evidence_updated_at=$13, score_basis=NULLIF($14, ''), scored_at=now()
+WHERE score_id=$1`, scoreID, input.PriorityScore, input.PriorityBand, input.Confidence,
+			input.ProfileCompleteness, input.ProfileStatus, input.ScoreStatus, string(components),
+			string(reasons), string(missing), input.ModelVersion, input.ProfileModelVersion,
+			input.EvidenceUpdatedAt, input.ScoreBasis); err != nil {
+			return 0, err
+		}
+	} else if _, err := tx.Exec(`UPDATE asset_entry_scores SET score_status=$2 WHERE score_id=$1 AND score_status IS DISTINCT FROM $2`,
+		scoreID, input.ScoreStatus); err != nil {
+		// Status transitions (recompute_pending/stale/error -> current) are job
+		// state, not business score changes: update them without appending a
+		// duplicate history snapshot.
 		return 0, err
 	}
-	triggerReason := strings.TrimSpace(input.TriggerReason)
-	if triggerReason == "" {
-		triggerReason = "planner_recompute"
-	}
-	if _, err := tx.Exec(`
+	if businessChanged {
+		triggerReason := strings.TrimSpace(input.TriggerReason)
+		if triggerReason == "" {
+			triggerReason = "planner_recompute"
+		}
+		if _, err := tx.Exec(`
 INSERT INTO asset_entry_score_history(score_id, asset_ref_id, entry_kind, entry_key, snapshot_json, trigger_reason)
 SELECT score_id, asset_ref_id, entry_kind, entry_key, $2::jsonb, $3
 FROM asset_entry_scores WHERE score_id=$1`, scoreID, snapshot, triggerReason); err != nil {
-		return 0, err
+			return 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err

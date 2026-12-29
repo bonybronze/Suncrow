@@ -667,7 +667,7 @@ func (s *AssetStore) countDSLScoped(dsl, typ string, taskID, companyID int64, un
 	if unassigned {
 		where += " AND company_id IS NULL"
 	}
-	where += " AND COALESCE(quality,'ok') = 'ok'"
+	where += " AND quality = 'ok'"
 	where = filter.appendWhere(where, &args)
 	var n int
 	err = s.db.QueryRow("SELECT count(*) FROM assets"+assetPriorityJoin(AssetSort{}, filter)+" WHERE "+where, args...).Scan(&n)
@@ -734,7 +734,7 @@ func (s *AssetStore) queryDSLScoped(dsl, typ string, taskID, companyID int64, un
 	if unassigned {
 		where += " AND company_id IS NULL"
 	}
-	where += " AND COALESCE(quality,'ok') = 'ok'"
+	where += " AND quality = 'ok'"
 	where = filter.appendWhere(where, &args)
 	args = append(args, limit, offset)
 	q := assetSelectCols + assetPriorityJoin(sort, filter) + " WHERE " + where +
@@ -798,7 +798,7 @@ func (s *AssetStore) QueryDSLInScopeSorted(dsl, typ string, taskID int64, limit,
 		args = append(args, typ)
 		where += fmt.Sprintf(" AND type = $%d", len(args))
 	}
-	where += " AND COALESCE(quality,'ok') = 'ok' AND id IN (SELECT id FROM target)"
+	where += " AND quality = 'ok' AND id IN (SELECT id FROM target)"
 	where = filter.appendWhere(where, &args)
 	args = append(args, limit, offset)
 	q := `WITH ` + scopeTargetCTE + ` ` + assetSelectCols + assetPriorityJoin(sort, filter) + " WHERE " + where +
@@ -838,7 +838,7 @@ func (s *AssetStore) GetByIDsInScope(taskID int64, ids []int64) ([]*Asset, error
 	}
 	q := `WITH ` + scopeTargetCTE + ` ` + assetSelectCols +
 		" WHERE id IN (" + strings.Join(placeholders, ",") + ")" +
-		" AND COALESCE(quality,'ok') = 'ok'" +
+		" AND quality = 'ok'" +
 		" AND NOT " + assetArchivedPredicateSQL("assets") +
 		" AND id IN (SELECT id FROM target) ORDER BY last_seen DESC, id DESC"
 	rows, err := s.db.Query(q, args...)

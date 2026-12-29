@@ -942,12 +942,14 @@ func (s *Server) assetOverview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unassigned and company_id are mutually exclusive")
 		return
 	}
-	overview, err := as.Overview(companyID, unassigned)
+	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-overview", q, 20*time.Second, func() (any, error) {
+		return as.Overview(companyID, unassigned)
+	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, overview)
+	writeJSON(w, http.StatusOK, value)
 }
 
 // GET /api/assets/health
@@ -964,12 +966,14 @@ func (s *Server) assetHealth(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unassigned and company_id are mutually exclusive")
 		return
 	}
-	health, err := as.Health(r.Context(), companyID, unassigned)
+	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-health", q, 20*time.Second, func() (any, error) {
+		return as.Health(r.Context(), companyID, unassigned)
+	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, health)
+	writeJSON(w, http.StatusOK, value)
 }
 
 func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
@@ -978,23 +982,36 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "database unavailable")
 		return
 	}
-	var counts map[string]int
-	var err error
 	q := r.URL.Query()
 	if taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64); taskID > 0 {
-		counts, err = as.CountsByTypeForTask(taskID)
-	} else if q.Get("unassigned") == "1" {
-		counts, err = as.CountsByTypeUnassigned()
-	} else if companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64); companyID > 0 {
-		counts, err = as.CountsByTypeForCompany(companyID)
-	} else {
-		counts, err = as.CountsByType()
+		counts, err := as.CountsByTypeForTask(taskID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, counts)
+		return
 	}
+	unassigned := q.Get("unassigned") == "1"
+	companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
+	if unassigned && companyID > 0 {
+		writeErr(w, http.StatusBadRequest, "unassigned and company_id are mutually exclusive")
+		return
+	}
+	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-counts", q, 20*time.Second, func() (any, error) {
+		if unassigned {
+			return as.CountsByTypeUnassigned()
+		}
+		if companyID > 0 {
+			return as.CountsByTypeForCompany(companyID)
+		}
+		return as.CountsByType()
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, counts)
+	writeJSON(w, 200, value)
 }
 
 // =====================================================================
@@ -1018,18 +1035,23 @@ func (s *Server) assetFacets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unassigned and company_id are mutually exclusive")
 		return
 	}
-	facets, err := as.FacetCountsScoped(q.Get("type"), companyID, unassigned, limit)
+	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-facets", q, 20*time.Second, func() (any, error) {
+		facets, err := as.FacetCountsScoped(q.Get("type"), companyID, unassigned, limit)
+		if err != nil {
+			return nil, err
+		}
+		bands, err := as.PriorityBandCounts(q.Get("type"), companyID, unassigned)
+		if err != nil {
+			return nil, err
+		}
+		facets.PriorityBands = bands
+		return facets, nil
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	bands, err := as.PriorityBandCounts(q.Get("type"), companyID, unassigned)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	facets.PriorityBands = bands
-	writeJSON(w, 200, facets)
+	writeJSON(w, 200, value)
 }
 
 // =====================================================================

@@ -37,6 +37,7 @@ import (
 	"github.com/LCUstiEcho/suncrow/link"
 	"github.com/LCUstiEcho/suncrow/llmpool"
 	"github.com/LCUstiEcho/suncrow/llmrec"
+	"github.com/LCUstiEcho/suncrow/notify"
 	"github.com/LCUstiEcho/suncrow/postex"
 	"github.com/LCUstiEcho/suncrow/report"
 	"github.com/LCUstiEcho/suncrow/server/perm"
@@ -441,6 +442,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[retester] seed: %v", err)
 		}
 		s.addSingletonRole("evidence-gc", func(ctx context.Context) { s.evidenceStore().RunGC(ctx) })
+		s.addSingletonRole("db-stats-monitor", s.runDBStatsMonitor)
 		s.addSingletonRole("finding-case-recompute", s.runFindingCaseRecomputeLoop)
 		s.addSingletonRole("finding-case-report", s.runFindingCaseReportLoop)
 		s.addSingletonRole("finding-case-rule-suggestions", s.runFindingCaseRuleSuggestionLoop)
@@ -1049,6 +1051,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/sandbox/tasks/{id}", perm.Operate, s.deleteTaskSandbox)
 
 	s.handle(mux, "GET /api/tasks", perm.View, s.listTasks)
+	s.handle(mux, "GET /api/tasks/summary", perm.View, s.taskSummary)
 	s.handle(mux, "POST /api/tasks", perm.Operate, s.createTask)
 	s.handle(mux, "GET /api/skill-gaps", perm.View, s.skillGaps)
 	s.handle(mux, "GET /api/task-categories", perm.View, s.pgListTaskCategories)
@@ -1818,7 +1821,7 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	// everything else is served by the embedded frontend (public — auth is
 	// enforced client-side and on the API). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	securedAPI := cors(s.requireAuth(s.requirePerm(mux)))
+	securedAPI := s.withSlowRequestLog(cors(s.requireAuth(s.requirePerm(mux))))
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Posture is a live security snapshot. Set no-store before auth so counts
 		// and 401/503 responses cannot be reused from a browser or proxy cache.
@@ -1869,18 +1872,25 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{}
 	out["engine_mode"] = "idle"              // spec enum; overridden below when a task is active
 	out["llm_configured"] = s.engine.Ready() // is an LLM provider installed at all
-	if tr := s.m.Traffic(); tr != nil {
-		c, _ := tr.Count()
-		out["traffic"] = c
-		out["traffic_enabled"] = true
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	if scope != "" && scope != "task" && scope != "status" {
+		writeErr(w, http.StatusBadRequest, "scope must be task or status")
+		return
 	}
-	if counts, err := s.m.Assets().CountsByType(); err == nil {
-		total := 0
-		for _, n := range counts {
-			total += n
+	if scope == "" {
+		if tr := s.m.Traffic(); tr != nil {
+			c, _ := tr.Count()
+			out["traffic"] = c
+			out["traffic_enabled"] = true
 		}
-		out["assets"] = total
-		out["asset_counts"] = counts
+		if counts, err := s.m.Assets().CountsByType(); err == nil {
+			total := 0
+			for _, n := range counts {
+				total += n
+			}
+			out["assets"] = total
+			out["asset_counts"] = counts
+		}
 	}
 
 	// resolve the task: explicit ?task=<id> binds to that task (so a detail view
@@ -1897,24 +1907,27 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	}
 	out["llm_configured"] = s.engine.ReadyFor(t)
 
-	st, _ := t.Store.Stats()
+	byKindState, err := t.Store.StatsByKindState()
+	if err != nil {
+		log.Printf("[stats] task=%s node counts: %v", t.ID, err)
+		writeErr(w, http.StatusServiceUnavailable, "task stats unavailable")
+		return
+	}
+	st := make(map[string]int, len(byKindState))
+	for kind, states := range byKindState {
+		for _, count := range states {
+			st[kind] += count
+		}
+	}
 	out["exploration"] = st
 
 	// per-task running state + heartbeat (distinct from "LLM configured").
-	intents, _ := t.Store.ListByKind(db.KindIntent, 100000)
-	inFlight := 0
-	for _, in := range intents {
-		if in.State == "running" {
-			inFlight++
-		}
+	inFlight := byKindState[db.KindIntent]["running"]
+	goalsTotal := 0
+	for _, count := range byKindState[db.KindGoal] {
+		goalsTotal += count
 	}
-	goals, _ := t.Store.ListByKind(db.KindGoal, 10000)
-	goalsMet := 0
-	for _, g := range goals {
-		if g.State == "met" {
-			goalsMet++
-		}
-	}
+	goalsMet := byKindState[db.KindGoal]["met"]
 	last := s.engine.LastActivity(t.ID)
 	paused := s.engine.IsPaused(t.ID)
 	activeCalls := s.engine.ActiveLLMCalls(t.ID)
@@ -1944,7 +1957,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		"llm_in_flight": activeCalls,
 		"last_activity": last,
 		"stalled":       stalled,
-		"goals_total":   len(goals),
+		"goals_total":   goalsTotal,
 		"goals_met":     goalsMet,
 	}
 	writeJSON(w, 200, out)
@@ -1955,27 +1968,307 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	if t := s.m.ActiveTask(); t != nil {
 		active = t.ID
 	}
-	list := s.m.List()
-	metrics, err := s.m.PG().TaskListMetricsAll()
-	if err != nil {
-		log.Printf("[tasks] list metrics query failed — metrics zeroed: %v", err)
+	q := r.URL.Query()
+	pageRaw := strings.TrimSpace(q.Get("page"))
+	limitRaw := strings.TrimSpace(q.Get("limit"))
+	paged := pageRaw != "" || limitRaw != ""
+	page := atoiDefault(pageRaw, 1)
+	if page < 1 {
+		page = 1
 	}
-	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
+	pageSize := atoiDefault(limitRaw, 20)
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
 	// company keeps the tasks scoped to that company (the sidebar switcher). A
 	// non-numeric id, or one no task is scoped to, returns an empty list.
-	companyParam := strings.TrimSpace(r.URL.Query().Get("company"))
+	companyParam := strings.TrimSpace(q.Get("company"))
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
-	dtos := make([]TaskDTO, 0, len(list))
-	for _, t := range list {
-		if companyParam != "" && (companyErr != nil || !slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID)) {
+	statusFilter := strings.TrimSpace(q.Get("status"))
+	categoryFilter := strings.TrimSpace(q.Get("category"))
+	query := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	sortField := strings.TrimSpace(q.Get("sort"))
+	if sortField == "" {
+		sortField = "id"
+	}
+	if sortField != "id" && sortField != "created" && sortField != "duration" && sortField != "status" {
+		writeErr(w, http.StatusBadRequest, "sort must be id, created, duration or status")
+		return
+	}
+	asc := strings.EqualFold(strings.TrimSpace(q.Get("order")), "asc")
+
+	type taskListCandidate struct {
+		task      *Task
+		status    string
+		lifecycle taskLifecycleState
+	}
+	candidates := make([]taskListCandidate, 0, len(s.m.List()))
+	for _, t := range s.m.List() {
+		lifecycle := t.lifecycleSnapshot()
+		if companyParam != "" && (companyErr != nil || !slices.Contains(lifecycle.CompanyIDs, companyID)) {
 			continue
 		}
-		dto := taskDTO(t, s.resolvedTaskStatus(t))
+		status := s.resolvedTaskStatus(t)
+		if statusFilter != "" && statusFilter != "all" && status != statusFilter {
+			continue
+		}
+		if categoryFilter != "" && categoryFilter != "all" {
+			if categoryFilter == "uncategorized" {
+				if lifecycle.CategoryID != nil {
+					continue
+				}
+			} else {
+				want, err := strconv.ParseInt(categoryFilter, 10, 64)
+				if err != nil || lifecycle.CategoryID == nil || *lifecycle.CategoryID != want {
+					continue
+				}
+			}
+		}
+		if query != "" {
+			haystack := strings.ToLower(t.Name + "\x00" + lifecycle.CategoryName + "\x00" +
+				t.Description + "\x00" + t.Goal + "\x00" + t.ID)
+			if !strings.Contains(haystack, query) {
+				continue
+			}
+		}
+		candidates = append(candidates, taskListCandidate{task: t, status: status, lifecycle: lifecycle})
+	}
+
+	nowSec := time.Now().Unix()
+	var sortMetrics map[int64]db.TaskListMetrics
+	if paged && sortField == "duration" {
+		var err error
+		sortMetrics, err = s.m.PG().TaskListMetricsAll()
+		if err != nil {
+			log.Printf("[tasks] sort metrics query failed: %v", err)
+			writeErr(w, http.StatusServiceUnavailable, "task metrics unavailable")
+			return
+		}
+	}
+	statusRank := map[string]int{
+		"created": 0, "queued": 1, "running": 2, "paused": 3,
+		"done": 4, "failed": 5, "timeout": 6,
+	}
+	taskIDNumber := func(t *Task) int64 {
+		id, _ := strconv.ParseInt(t.ID, 10, 64)
+		return id
+	}
+	lastActivity := func(t *Task) int64 {
+		var last int64
+		if sortMetrics != nil {
+			last = sortMetrics[t.ExpID].LastActivity
+		}
+		if live := s.engine.LastActivity(t.ID); live > last {
+			last = live
+		}
+		return last
+	}
+	durationSec := func(c taskListCandidate) int64 {
+		start := c.task.CreatedAt
+		if start <= 0 {
+			return 0
+		}
+		end := c.lifecycle.CompletedAt
+		if c.status == "running" {
+			end = nowSec
+		} else if end <= 0 {
+			end = lastActivity(c.task)
+		}
+		if end <= start {
+			return 0
+		}
+		return end - start
+	}
+	comparePinned := func(a, b taskListCandidate) (int, bool) {
+		if (a.lifecycle.PinnedAt > 0) != (b.lifecycle.PinnedAt > 0) {
+			if a.lifecycle.PinnedAt > 0 {
+				return -1, true
+			}
+			return 1, true
+		}
+		if a.lifecycle.PinnedAt > 0 && a.lifecycle.PinnedAt != b.lifecycle.PinnedAt {
+			if a.lifecycle.PinnedAt > b.lifecycle.PinnedAt {
+				return -1, true
+			}
+			return 1, true
+		}
+		return 0, false
+	}
+	if paged {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			a, b := candidates[i], candidates[j]
+			if cmp, done := comparePinned(a, b); done {
+				return cmp < 0
+			}
+			var cmp int
+			switch sortField {
+			case "created":
+				cmp = int(a.task.CreatedAt - b.task.CreatedAt)
+			case "duration":
+				cmp = int(durationSec(a) - durationSec(b))
+			case "status":
+				cmp = statusRank[a.status] - statusRank[b.status]
+			default:
+				cmp = int(taskIDNumber(a.task) - taskIDNumber(b.task))
+			}
+			if cmp != 0 {
+				if asc {
+					return cmp < 0
+				}
+				return cmp > 0
+			}
+			// Frontend tie-breaker: newest id first regardless of direction.
+			return taskIDNumber(a.task) > taskIDNumber(b.task)
+		})
+	}
+	total := len(candidates)
+	if paged {
+		start := (page - 1) * pageSize
+		if start > total {
+			start = total
+		}
+		end := start + pageSize
+		if end > total {
+			end = total
+		}
+		candidates = candidates[start:end]
+	}
+
+	expIDs := make([]int64, 0, len(candidates))
+	taskIDs := make([]int64, 0, len(candidates))
+	for _, c := range candidates {
+		expIDs = append(expIDs, c.task.ExpID)
+		taskIDs = append(taskIDs, taskIDNumber(c.task))
+	}
+	var metrics map[int64]db.TaskListMetrics
+	var err error
+	if paged {
+		metrics, err = s.m.PG().TaskListMetricsByTasksCtx(r.Context(), expIDs)
+	} else {
+		metrics, err = s.m.PG().TaskListMetricsAll()
+	}
+	if err != nil {
+		log.Printf("[tasks] list metrics query failed: %v", err)
+		writeErr(w, http.StatusServiceUnavailable, "task metrics unavailable")
+		return
+	}
+	var archiveBlockers map[int64]int64
+	if paged {
+		archiveBlockers, err = s.m.PG().TaskArchiveBlockersFor(taskIDs)
+	} else {
+		archiveBlockers, err = s.m.PG().TaskArchiveBlockers()
+	}
+	if err != nil {
+		log.Printf("[tasks] archive blocker query failed: %v", err)
+		archiveBlockers = nil
+	}
+	dtos := make([]TaskDTO, 0, len(candidates))
+	for _, c := range candidates {
+		dto := taskDTO(c.task, c.status)
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
-		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
+		s.applyTaskMetrics(&dto, c.task, metrics[c.task.ExpID])
 		dtos = append(dtos, dto)
 	}
+	if paged {
+		writeJSON(w, 200, map[string]any{
+			"items": dtos, "total": total, "page": page, "page_size": pageSize, "active": active,
+		})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"tasks": dtos, "active": active})
+}
+
+// taskSummary is the dashboard's lightweight replacement for downloading the
+// complete task list. Totals and status buckets are computed from the live
+// manager snapshot; only a bounded recent set gets the aggregate metrics query.
+func (s *Server) taskSummary(w http.ResponseWriter, r *http.Request) {
+	companyParam := strings.TrimSpace(r.URL.Query().Get("company"))
+	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
+	var filtered []*Task
+	byStatus := map[string]int{}
+	for _, t := range s.m.List() {
+		lifecycle := t.lifecycleSnapshot()
+		if companyParam != "" && (companyErr != nil || !slices.Contains(lifecycle.CompanyIDs, companyID)) {
+			continue
+		}
+		filtered = append(filtered, t)
+		byStatus[s.resolvedTaskStatus(t)]++
+	}
+	metrics, err := s.m.PG().TaskListMetricsRecentCtx(r.Context(), 50)
+	if err != nil {
+		log.Printf("[tasks] summary metrics query failed: %v", err)
+		writeErr(w, http.StatusServiceUnavailable, "task metrics unavailable")
+		return
+	}
+	extraExp := make([]int64, 0, 8)
+	for _, t := range filtered {
+		if _, ok := metrics[t.ExpID]; ok {
+			continue
+		}
+		status := s.resolvedTaskStatus(t)
+		if s.engine.LastActivity(t.ID) > 0 || status == "running" || status == "paused" || status == "queued" {
+			extraExp = append(extraExp, t.ExpID)
+		}
+	}
+	if len(extraExp) > 0 {
+		extra, err := s.m.PG().TaskListMetricsByTasksCtx(r.Context(), extraExp)
+		if err != nil {
+			log.Printf("[tasks] summary extra metrics query failed: %v", err)
+			writeErr(w, http.StatusServiceUnavailable, "task metrics unavailable")
+			return
+		}
+		for expID, m := range extra {
+			metrics[expID] = m
+		}
+	}
+	lastFor := func(t *Task) int64 {
+		last := metrics[t.ExpID].LastActivity
+		if live := s.engine.LastActivity(t.ID); live > last {
+			last = live
+		}
+		if last <= 0 {
+			last = t.CreatedAt
+		}
+		return last
+	}
+	sort.SliceStable(filtered, func(i, j int) bool {
+		li, lj := lastFor(filtered[i]), lastFor(filtered[j])
+		if li != lj {
+			return li > lj
+		}
+		ii, _ := strconv.ParseInt(filtered[i].ID, 10, 64)
+		ij, _ := strconv.ParseInt(filtered[j].ID, 10, 64)
+		return ii > ij
+	})
+	recentTasks := filtered
+	if len(recentTasks) > 5 {
+		recentTasks = recentTasks[:5]
+	}
+	recentIDs := make([]int64, 0, len(recentTasks))
+	for _, t := range recentTasks {
+		id, _ := strconv.ParseInt(t.ID, 10, 64)
+		recentIDs = append(recentIDs, id)
+	}
+	blockers, err := s.m.PG().TaskArchiveBlockersFor(recentIDs)
+	if err != nil {
+		log.Printf("[tasks] summary archive blocker query failed: %v", err)
+		blockers = nil
+	}
+	recent := make([]TaskDTO, 0, len(recentTasks))
+	for _, t := range recentTasks {
+		dto := taskDTO(t, s.resolvedTaskStatus(t))
+		applyTaskArchiveBlocker(&dto, blockers)
+		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
+		recent = append(recent, dto)
+	}
+	writeJSON(w, 200, map[string]any{
+		"total":     len(filtered),
+		"by_status": byStatus,
+		"recent":    recent,
+	})
 }
 
 // applyTaskMetrics fills the aggregate DTO fields (tokens, goal progress,
@@ -3016,11 +3309,36 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 			dto.Planning = planningDTO(progress)
 		}
 	}
-	refs, err := s.m.PG().ListTaskAssetRefs(taskID)
-	if err != nil {
-		log.Printf("[tasks] detail asset refs query failed for %s: %v", t.ID, err)
+	detail := TaskDetailDTO{TaskDTO: dto}
+	if r.URL.Query().Get("include_asset_refs") == "1" {
+		refs, err := s.m.PG().ListTaskAssetRefs(taskID)
+		if err != nil {
+			log.Printf("[tasks] detail asset refs query failed for %s: %v", t.ID, err)
+		}
+		detail.AssetRefTotal = len(refs)
+		preview := make([]db.TaskAssetRef, 0, 8)
+		for _, ref := range refs {
+			if ref.Plane != "external" {
+				detail.NonExternalAssetRefCount++
+				if len(preview) < 8 {
+					preview = append(preview, ref)
+				}
+			}
+		}
+		detail.AssetRefs = taskAssetRefDTOs(refs)
+		detail.NonExternalRefPreview = taskAssetRefDTOs(preview)
+	} else {
+		summary, err := s.m.PG().GetTaskAssetRefSummary(taskID, 8)
+		if err != nil {
+			log.Printf("[tasks] detail asset ref summary query failed for %s: %v", t.ID, err)
+			writeErr(w, http.StatusServiceUnavailable, "task asset references unavailable")
+			return
+		}
+		detail.AssetRefTotal = summary.Total
+		detail.NonExternalAssetRefCount = summary.NonExternalCount
+		detail.NonExternalRefPreview = taskAssetRefDTOs(summary.NonExternalPreview)
 	}
-	writeJSON(w, 200, TaskDetailDTO{TaskDTO: dto, AssetRefs: taskAssetRefDTOs(refs)})
+	writeJSON(w, 200, detail)
 }
 
 // taskCoverage returns a task's rough asset test coverage (denominator/tested/backlog).
@@ -3314,6 +3632,37 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	taskParam := q.Get("task")
 	if taskParam == "" {
+		if q.Get("view") == "compact" {
+			limit := atoiDefault(q.Get("limit"), 8)
+			if limit < 1 {
+				limit = 1
+			}
+			if limit > 50 {
+				limit = 50
+			}
+			fs, err := s.m.pg.ListFindingSummariesFiltered(findingFilterFromQuery(q), limit)
+			if err != nil {
+				writeErr(w, http.StatusServiceUnavailable, "findings unavailable")
+				return
+			}
+			out := make([]FindingCompactDTO, 0, len(fs))
+			for _, f := range fs {
+				item := FindingCompactDTO{
+					ID:        i64s(f.ID),
+					Severity:  f.Severity,
+					VulnClass: f.VulnClass,
+					Name:      f.Name,
+					Summary:   f.Summary,
+					TS:        rfc3339(f.CreatedAt),
+				}
+				if f.TaskID != nil {
+					item.TaskDescription = f.TaskDescription
+				}
+				out = append(out, item)
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
 		// With page/limit → server-side pagination {items,total,...}; without → a bare array (for dashboard aggregation,
 		// same compat policy as the intents endpoint). Filtering/sorting is pushed down to SQL uniformly, and the bare
 		// array honours the filters too: the dashboard narrows by the active company through asset_scope.
@@ -4581,8 +4930,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 	lines, cursor := logSink.recent(since, 1000)
+	lastAuth := time.Now()
 	for _, l := range lines {
-		if !s.streamAllowed(tok, perm.SystemAdmin) {
+		if !s.streamRevalidateDue(tok, perm.SystemAdmin, &lastAuth) {
 			return
 		}
 		send(l)
@@ -4600,11 +4950,14 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case l, ok := <-ch:
-			if !ok || !s.streamAllowed(tok, perm.SystemAdmin) {
+			if !ok {
 				return
 			}
 			if l.Seq <= since {
 				continue
+			}
+			if !s.streamAllowed(tok, perm.SystemAdmin) {
+				return
 			}
 			since = l.Seq
 			send(l)
@@ -4676,6 +5029,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// DB is the source of truth). The Broadcaster keeps buffering live events meanwhile;
 	// the id<=since skip below drops any that this replay already covered.
 	const replayBatch = 500
+	lastAuth := time.Now()
 	for {
 		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
 		if err != nil {
@@ -4683,7 +5037,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, a := range items {
-			if !s.streamAllowed(tok, perm.View) {
+			if !s.streamRevalidateDue(tok, perm.View, &lastAuth) {
 				return
 			}
 			sendSSE(a)
@@ -4705,7 +5059,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case a, ok := <-ch:
-			if !ok || !s.streamAllowed(tok, perm.View) {
+			if !ok {
 				return
 			}
 			if a.ID <= since {
@@ -4713,6 +5067,9 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			}
 			if intentPtr != nil && (a.NodeID == nil || *a.NodeID != *intentPtr) {
 				continue // scoped session: only this intent's steps
+			}
+			if !s.streamAllowed(tok, perm.View) {
+				return
 			}
 			since = a.ID
 			sendSSE(a)
@@ -5058,24 +5415,130 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 // is returned as a boolean presence flag (brave_key_set), never the value itself,
 // so the UI can show "configured" without echoing the secret back.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.settingsPayload())
+	writeJSON(w, 200, s.settingsPayloadCtx(r.Context()))
+}
+
+func parseNonNegativeSetting(raw string) int64 {
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 func (s *Server) settingsPayload() map[string]any {
+	return s.settingsPayloadCtx(context.Background())
+}
+
+func (s *Server) settingsPayloadCtx(ctx context.Context) map[string]any {
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
-	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
-	concOn, concLimit := s.m.ConcurrencyLimit()
+	keys := []string{
+		settingPythonInterp,
+		settingConcurrencyOn, settingConcurrencyLimit,
+		settingNotifySummaryMaxRunes, settingNotifyAssetsMaxShown,
+		db.SettingTaskBudgetTokens, db.SettingTaskBudgetTurns,
+		settingRiskAIReviewEnabled, settingRiskAIRefreshOutdated, settingRiskRuleAutoApply,
+		settingRiskVerifyEnabled, settingRiskVerifyAuto, settingRiskPOCEnabled, settingRiskAIDailyLimit,
+		settingAgentTrafficBinding,
+		settingTriageProfile, settingTriageMinConfidence,
+		settingWorkers,
+		settingLLMPoolOn, settingLLMPoolBindFallback,
+		settingLLMPriceCurrency,
+		settingLLMQuotaAlertsEnabled,
+		settingConstraintsInjectPlanner, settingConstraintsInjectWorker,
+		settingNoaCompaction,
+		settingNotifyEnabled, settingNotifyPublicBaseURL, settingNotifyDigestMinutes,
+	}
+	settings, err := s.m.pg.GetSettingsCtx(ctx, keys)
+	if err != nil {
+		log.Printf("[settings] batch read failed — using defaults: %v", err)
+		settings = map[string]string{}
+	}
+	value := func(key string) (string, bool) {
+		v, ok := settings[key]
+		return v, ok
+	}
+	boolValue := func(key string, def bool) bool {
+		v, ok := settings[key]
+		if !ok {
+			return def
+		}
+		return v == "true" || v == "1"
+	}
+	pyStored, _ := value(settingPythonInterp)
+	concOn := strings.TrimSpace(settings[settingConcurrencyOn]) == "true"
+	concLimit := 0
+	if concOn {
+		concLimit = defaultConcurrencyLimit
+		if raw, ok := value(settingConcurrencyLimit); ok {
+			if n, parseErr := strconv.Atoi(strings.TrimSpace(raw)); parseErr == nil && n >= 1 {
+				concLimit = n
+			}
+		}
+	}
 	if concLimit == 0 {
 		concLimit = defaultConcurrencyLimit // when off, still echo a sane default to the UI
 	}
-	limits := notifyLimits(s.m.pg)
-	budgetTokens, budgetTurns := s.m.pg.GlobalTaskBudget()
-	riskCfg := s.loadRiskReviewConfig()
+	summaryRaw, summaryOK := value(settingNotifySummaryMaxRunes)
+	assetsRaw, assetsOK := value(settingNotifyAssetsMaxShown)
+	limits := notify.Limits{
+		SummaryRunes: notifyLimitValue(summaryRaw, summaryOK, notify.DefaultMaxSummaryRunes, notifySummaryMaxRunesCap),
+		AssetsShown:  notifyLimitValue(assetsRaw, assetsOK, notify.DefaultMaxAssetsShown, notifyAssetsMaxShownCap),
+	}
+	budgetTokens := parseNonNegativeSetting(settings[db.SettingTaskBudgetTokens])
+	budgetTurns := parseNonNegativeSetting(settings[db.SettingTaskBudgetTurns])
+	riskCfg := loadRiskReviewConfig()
+	riskCfg.aiEnabled = boolValue(settingRiskAIReviewEnabled, riskCfg.aiEnabled)
+	riskCfg.refreshOutdated = boolValue(settingRiskAIRefreshOutdated, riskCfg.refreshOutdated)
+	riskCfg.ruleAutoApply = boolValue(settingRiskRuleAutoApply, riskCfg.ruleAutoApply)
+	riskCfg.verifyEnabled = boolValue(settingRiskVerifyEnabled, riskCfg.verifyEnabled)
+	riskCfg.verifyAuto = boolValue(settingRiskVerifyAuto, riskCfg.verifyAuto)
+	riskCfg.pocEnabled = boolValue(settingRiskPOCEnabled, riskCfg.pocEnabled)
+	if raw, ok := value(settingRiskAIDailyLimit); ok {
+		if n, parseErr := strconv.Atoi(strings.TrimSpace(raw)); parseErr == nil && n > 0 && n <= 100000 {
+			riskCfg.dailyLimit = n
+		}
+	}
+	if !riskCfg.verifyEnabled {
+		riskCfg.verifyAuto = false
+	}
+	workers := defaultWorkers
+	if raw, ok := value(settingWorkers); ok {
+		if n, parseErr := strconv.Atoi(strings.TrimSpace(raw)); parseErr == nil && n > 0 {
+			workers = n
+		}
+	}
+	triageProfile := int64(0)
+	if raw, ok := value(settingTriageProfile); ok {
+		if n, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); parseErr == nil && n >= 0 {
+			triageProfile = n
+		}
+	}
+	triageConfidence := 0.0
+	if raw, ok := value(settingTriageMinConfidence); ok {
+		if n, parseErr := strconv.ParseFloat(strings.TrimSpace(raw), 64); parseErr == nil {
+			triageConfidence = n
+		}
+	}
+	currency := llmPriceCurrencyDefault
+	if raw, ok := value(settingLLMPriceCurrency); ok {
+		switch strings.ToUpper(strings.TrimSpace(raw)) {
+		case "CNY", "USD", "EUR":
+			currency = strings.ToUpper(strings.TrimSpace(raw))
+		}
+	}
+	notifyBaseURL, _ := value(settingNotifyPublicBaseURL)
+	notifyDigest := notifyDefaultDigestMinutes
+	if raw, ok := value(settingNotifyDigestMinutes); ok {
+		if n, parseErr := strconv.Atoi(strings.TrimSpace(raw)); parseErr == nil && n > 0 {
+			notifyDigest = n
+		}
+	}
 	return map[string]any{
 		"traffic_capture":          s.m.TrafficEnabled(),
-		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
-		"triage_profile_id":        s.triageProfileID(),
-		"triage_min_confidence":    s.triageMinConfidence(),
+		"agent_traffic_binding":    boolValue(settingAgentTrafficBinding, false),
+		"triage_profile_id":        triageProfile,
+		"triage_min_confidence":    triageConfidence,
 		"llm_record":               s.m.LLMRecordEnabled(),
 		"web_search_enabled":       on,
 		"web_search_backend":       backend,
@@ -5087,32 +5550,32 @@ func (s *Server) settingsPayload() map[string]any {
 		"global_proxy":             maskedSecret(s.m.GlobalProxy()), // global egress proxy, masked when set, "" = direct
 		"global_proxy_set":         s.m.GlobalProxy() != "",
 		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
-		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"workers":                  workers,                     // number of concurrent worker agents (default 3); applies to tasks started afterwards
 		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
 		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
 		// switch to the next profile when the current one is unavailable. bind_fallback only matters when the pool is on (default off).
-		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
-		"llm_pool_bind_fallback": s.m.LLMPoolBindFallback(),
+		"llm_pool_enabled":       boolValue(settingLLMPoolOn, false),
+		"llm_pool_bind_fallback": boolValue(settingLLMPoolBindFallback, false),
 		// Accounting currency for profile prices; no FX conversion is performed.
-		"llm_price_currency": llmPriceCurrency(s.m.pg),
+		"llm_price_currency": currency,
 		// Default per-task run budget; a task override of 0 inherits these.
 		"task_budget_tokens": budgetTokens,
 		"task_budget_turns":  budgetTurns,
 		// Background quota monitor. Alerts are still delivered only to channels
 		// whose filter has on_quota_alert enabled.
-		"llm_quota_alerts_enabled": s.m.pg.GetBool(settingLLMQuotaAlertsEnabled, true),
+		"llm_quota_alerts_enabled": boolValue(settingLLMQuotaAlertsEnabled, true),
 		// operation-constraint injection scope (default both on): splices this task's allow/deny constraints into the matching agents' system prompts.
-		"constraints_inject_planner": s.constraintInjectPlanner(),
-		"constraints_inject_worker":  s.constraintInjectWorker(),
+		"constraints_inject_planner": boolValue(settingConstraintsInjectPlanner, true),
+		"constraints_inject_worker":  boolValue(settingConstraintsInjectWorker, true),
 		// Experimental: noa model-driven context compaction (default off). When on, noa takes over context
 		// compaction for the platform's four agent kinds, replacing built-in compaction; read once per run, applies to runs started afterwards.
-		"noa_compaction": s.m.NoaCompactionEnabled(),
+		"noa_compaction": boolValue(settingNoaCompaction, false),
 		// Vulnerability IM push global settings. Channels are standalone resources managed via /api/notify/*;
 		// only the three items that "apply to all channels" live here.
-		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
-		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
-		"notify_digest_interval_min": notifyDigestIntervalMin(s.m.pg),
+		"notify_enabled":             boolValue(settingNotifyEnabled, true),
+		"notify_public_base_url":     notifyBaseURL,
+		"notify_digest_interval_min": notifyDigest,
 		// Render limits of IM messages; 0 = no truncation.
 		"notify_summary_max_runes": limits.SummaryRunes,
 		"notify_assets_max_shown":  limits.AssetsShown,
@@ -5530,7 +5993,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, 200, s.settingsPayload())
+	writeJSON(w, 200, s.settingsPayloadCtx(r.Context()))
 }
 
 // testWebSearch runs a real "test" search with the given (or currently saved)

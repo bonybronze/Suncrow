@@ -261,3 +261,59 @@ ORDER BY tr.created_at, r.id`, taskID)
 	}
 	return out, rows.Err()
 }
+
+// TaskAssetRefSummary is the bounded view used by task-detail polling. Only
+// non-external references are previewed because the detail UI renders that
+// subset; the full external list is loaded separately.
+type TaskAssetRefSummary struct {
+	Total              int
+	NonExternalCount   int
+	NonExternalPreview []TaskAssetRef
+}
+
+func (d *DB) GetTaskAssetRefSummary(taskID int64, previewLimit int) (*TaskAssetRefSummary, error) {
+	if taskID <= 0 {
+		return &TaskAssetRefSummary{}, nil
+	}
+	if previewLimit < 0 {
+		previewLimit = 0
+	}
+	out := &TaskAssetRefSummary{}
+	if err := d.QueryRow(`
+SELECT count(*), count(*) FILTER (WHERE r.plane <> 'external')
+FROM task_asset_refs tr
+JOIN asset_refs r ON r.id=tr.asset_ref_id
+WHERE tr.task_id=$1`, taskID).Scan(&out.Total, &out.NonExternalCount); err != nil {
+		return nil, err
+	}
+	if out.NonExternalCount == 0 || previewLimit == 0 {
+		return out, nil
+	}
+	rows, err := d.Query(`
+SELECT tr.task_id, r.id, r.owner_scope_id,
+       CASE WHEN s.kind='company' THEN 'company:' || s.company_id::text ELSE 'unassigned' END,
+       r.plane, r.kind, r.ref_key, COALESCE(NULLIF(r.display_name, ''), r.ref_key),
+       r.archived_at, tr.role, COALESCE(NULLIF(tr.source_kind, ''), 'system')
+FROM task_asset_refs tr
+JOIN asset_refs r ON r.id=tr.asset_ref_id
+JOIN asset_owner_scopes s ON s.id=r.owner_scope_id
+WHERE tr.task_id=$1 AND r.plane <> 'external'
+ORDER BY tr.created_at, r.id
+LIMIT $2`, taskID, previewLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out.NonExternalPreview = make([]TaskAssetRef, 0, previewLimit)
+	for rows.Next() {
+		var item TaskAssetRef
+		var archivedAt sql.NullTime
+		if err := rows.Scan(&item.TaskID, &item.RefID, &item.OwnerScopeID, &item.OwnerScope,
+			&item.Plane, &item.Kind, &item.RefKey, &item.Name, &archivedAt, &item.Role, &item.SourceKind); err != nil {
+			return nil, err
+		}
+		item.ArchivedAt = nullTimePtr(archivedAt)
+		out.NonExternalPreview = append(out.NonExternalPreview, item)
+	}
+	return out, rows.Err()
+}
