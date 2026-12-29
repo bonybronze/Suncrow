@@ -227,7 +227,19 @@ func (w *workRoot) contextErr() error {
 	return w.ctx.Err()
 }
 
+// walkDir walks p like fs.WalkDir. fn is called for p itself, then for every
+// entry below it in lexical order. Returning fs.SkipDir from a directory's call
+// skips that directory (it is not an error); returning it from a file's call
+// skips the rest of that file's directory. fs.SkipAll stops the walk.
 func (w *workRoot) walkDir(p string, fn fs.WalkDirFunc) error {
+	err := w.walkDirStep(p, fn)
+	if errors.Is(err, fs.SkipDir) || errors.Is(err, fs.SkipAll) {
+		return nil
+	}
+	return err
+}
+
+func (w *workRoot) walkDirStep(p string, fn fs.WalkDirFunc) error {
 	if err := w.contextErr(); err != nil {
 		return err
 	}
@@ -237,6 +249,9 @@ func (w *workRoot) walkDir(p string, fn fs.WalkDirFunc) error {
 	}
 	entry := fs.FileInfoToDirEntry(info)
 	if err := fn(p, entry, nil); err != nil {
+		if errors.Is(err, fs.SkipDir) && entry.IsDir() {
+			return nil
+		}
 		return err
 	}
 	if !entry.IsDir() {
@@ -258,15 +273,21 @@ func (w *workRoot) walkDir(p string, fn fs.WalkDirFunc) error {
 			return err
 		}
 		next := path.Join(p, child.Name())
+		var err error
 		if child.IsDir() {
-			if err := w.walkDir(next, fn); err != nil {
-				return err
-			}
+			err = w.walkDirStep(next, fn)
+		} else {
+			err = fn(next, child, nil)
+		}
+		if err == nil {
 			continue
 		}
-		if err := fn(next, child, nil); err != nil {
-			return err
+		if errors.Is(err, fs.SkipDir) {
+			// A directory that skips itself consumed SkipDir in its own step;
+			// reaching here means a file asked to skip the rest of this dir.
+			break
 		}
+		return err
 	}
 	return nil
 }

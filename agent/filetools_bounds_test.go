@@ -147,6 +147,37 @@ func TestConfinedGlobAndGrepStopWhenContextCanceled(t *testing.T) {
 	}
 }
 
+func TestConfinedGlobAndGrepSkipExcludedDirs(t *testing.T) {
+	f := newConfinedFixture(t)
+	for _, dir := range []string{"node_modules/pkg", ".git/objects", "vendor/lib"} {
+		d := filepath.Join(f.work, filepath.FromSlash(dir))
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "needle.txt"), []byte("NEEDLE inside a skipped dir\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	glob := f.call(t, "Glob", map[string]any{"pattern": "*", "path": "."})
+	out := glob.Flatten()
+	if glob.IsError {
+		t.Fatalf("Glob failed with excluded directories present: %q", out)
+	}
+	for _, name := range []string{"node_modules", "vendor", ".git"} {
+		if strings.Contains(out, name) {
+			t.Fatalf("Glob descended into %s: %q", name, out)
+		}
+	}
+	grep := f.call(t, "Grep", map[string]any{"pattern": "NEEDLE", "path": ".", "output_mode": "content"})
+	out = grep.Flatten()
+	if grep.IsError {
+		t.Fatalf("Grep failed with excluded directories present: %q", out)
+	}
+	if !strings.Contains(out, "No matches found") {
+		t.Fatalf("Grep descended into an excluded directory: %q", out)
+	}
+}
+
 func TestRemoteReadRejectsOversizedFile(t *testing.T) {
 	f := newRemoteFileFixture(t)
 	if err := os.WriteFile(filepath.Join(f.work, "big.txt"), []byte(strings.Repeat("a", 9<<20)), 0o644); err != nil {
