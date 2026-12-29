@@ -12,10 +12,11 @@ import (
 	"github.com/LCUstiEcho/suncrow/server/perm"
 )
 
-const (
-	sessionTouchInterval     = 5 * time.Minute
-	streamRevalidateInterval = 20 * time.Second
-)
+const sessionTouchInterval = 5 * time.Minute
+
+// streamRevalidateInterval is a variable so tests can shorten the periodic
+// revalidation window without changing production behaviour.
+var streamRevalidateInterval = 20 * time.Second
 
 // Principal is the authenticated user and service-side session behind one
 // request. Role permissions are resolved from User.Role, never from the JWT.

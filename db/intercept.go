@@ -319,6 +319,19 @@ func (d *DB) ListPendingIntercepts() ([]InterceptPending, error) {
 	return out, rows.Err()
 }
 
+// CountPendingIntercepts returns only the unresolved approval count used by
+// the always-on sidebar badge.
+func (d *DB) CountPendingIntercepts() (int, error) {
+	return d.CountPendingInterceptsCtx(context.Background())
+}
+
+// CountPendingInterceptsCtx is CountPendingIntercepts with cancellation.
+func (d *DB) CountPendingInterceptsCtx(ctx context.Context) (int, error) {
+	var n int
+	err := d.QueryRowContext(ctx, `SELECT count(*) FROM intercept_pending WHERE status='pending'`).Scan(&n)
+	return n, err
+}
+
 // GetInterceptPending returns one pending record (nil if absent).
 func (d *DB) GetInterceptPending(id int64) (*InterceptPending, error) {
 	var p InterceptPending

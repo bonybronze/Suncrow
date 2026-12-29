@@ -409,8 +409,10 @@ export default function TasksPage() {
   // POLL_MS but usually comes back unchanged, and setTasks on an identical payload would
   // re-render the whole page for nothing. Bail out when it matches.
   const lastRef = React.useRef<string>("");
+  const loadSeq = React.useRef(0);
 
   const load = React.useCallback(() => {
+    const seq = ++loadSeq.current;
     api
       .tasksPage({
         page,
@@ -423,6 +425,7 @@ export default function TasksPage() {
         order: sortDirection,
       })
       .then((r) => {
+        if (seq !== loadSeq.current) return;
         const next = r.items.map((t) => (t.id === r.active ? { ...t, active: true } : t));
         const sig = JSON.stringify({ items: next, total: r.total });
         if (sig === lastRef.current) return;

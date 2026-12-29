@@ -936,6 +936,12 @@ func (d *DB) ListFindingsPage(f FindingFilter, page, pageSize int) ([]*DBFinding
 // total. Traffic counts are aggregated once for the returned page instead of
 // running a correlated count for every database row.
 func (d *DB) ListFindingSummariesPage(f FindingFilter, page, pageSize int) ([]*FindingListRow, int, error) {
+	return d.ListFindingSummariesPageCtx(context.Background(), f, page, pageSize)
+}
+
+// ListFindingSummariesPageCtx is ListFindingSummariesPage with cancellation on
+// the count and page queries.
+func (d *DB) ListFindingSummariesPageCtx(ctx context.Context, f FindingFilter, page, pageSize int) ([]*FindingListRow, int, error) {
 	if page <= 0 {
 		page = 1
 	}
@@ -949,7 +955,7 @@ func (d *DB) ListFindingSummariesPage(f FindingFilter, page, pageSize int) ([]*F
 	where, args := f.where()
 
 	var total int
-	if err := d.QueryRow(`SELECT COUNT(*) FROM findings f LEFT JOIN tasks t ON f.task_id=t.id`+where, args...).Scan(&total); err != nil {
+	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM findings f LEFT JOIN tasks t ON f.task_id=t.id`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if total == 0 || page > (total-1)/pageSize+1 {
@@ -963,7 +969,7 @@ func (d *DB) ListFindingSummariesPage(f FindingFilter, page, pageSize int) ([]*F
 		LEFT JOIN tasks t ON f.task_id = t.id%s
 		ORDER BY %s
 		LIMIT $%d OFFSET $%d`, findingListCols, where, f.orderBy(), len(args)+1, len(args)+2)
-	rows, err := d.Query(q, pageArgs...)
+	rows, err := d.QueryContext(ctx, q, pageArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1009,6 +1015,62 @@ func (d *DB) ListFindingSummariesFiltered(f FindingFilter, limit int) ([]*Findin
 		return nil, err
 	}
 	return out, nil
+}
+
+// FindingCompactRow is the minimal projection used by dashboard "recent
+// findings" lists. It deliberately skips asset refs, traffic bindings and case
+// attachments so the poll stays cheap.
+type FindingCompactRow struct {
+	ID              int64
+	Severity        string
+	VulnClass       string
+	Name            string
+	Summary         string
+	TaskDescription string
+	CreatedAt       time.Time
+}
+
+// ListFindingCompact returns the newest bounded findings matching f without
+// the full list hydration path.
+func (d *DB) ListFindingCompact(f FindingFilter, limit int) ([]FindingCompactRow, error) {
+	return d.ListFindingCompactCtx(context.Background(), f, limit)
+}
+
+// ListFindingCompactCtx is ListFindingCompact with request cancellation.
+func (d *DB) ListFindingCompactCtx(ctx context.Context, f FindingFilter, limit int) ([]FindingCompactRow, error) {
+	if limit <= 0 {
+		limit = 8
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	f, err := d.applyAssetScope(f)
+	if err != nil {
+		return nil, err
+	}
+	where, args := f.where()
+	q := fmt.Sprintf(`
+		SELECT f.id, f.severity, f.vulnclass, COALESCE(f.name, ''), f.summary,
+		       COALESCE(t.description, ''), f.created_at
+		FROM findings f
+		LEFT JOIN tasks t ON f.task_id = t.id%s
+		ORDER BY %s
+		LIMIT $%d`, where, f.orderBy(), len(args)+1)
+	rows, err := d.QueryContext(ctx, q, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]FindingCompactRow, 0, limit)
+	for rows.Next() {
+		var row FindingCompactRow
+		if err := rows.Scan(&row.ID, &row.Severity, &row.VulnClass, &row.Name,
+			&row.Summary, &row.TaskDescription, &row.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }
 
 func (d *DB) hydrateFindingListRows(findings []*FindingListRow) error {
@@ -1400,6 +1462,12 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 // task aggregates are included only for the completely unfiltered whole-table
 // view (their rows carry no current asset/company attribution).
 func (d *DB) FindingStatsForFilter(filter FindingFilter) (*FindingStats, error) {
+	return d.FindingStatsForFilterCtx(context.Background(), filter)
+}
+
+// FindingStatsForFilterCtx is FindingStatsForFilter with cancellation on its
+// aggregate queries.
+func (d *DB) FindingStatsForFilterCtx(ctx context.Context, filter FindingFilter) (*FindingStats, error) {
 	st := &FindingStats{VulnClasses: []string{}, Tasks: []FindingTaskOption{}}
 	f, err := d.applyAssetScope(filter)
 	if err != nil {
@@ -1407,7 +1475,7 @@ func (d *DB) FindingStatsForFilter(filter FindingFilter) (*FindingStats, error) 
 	}
 	where, args := f.where()
 	const from = ` FROM findings f LEFT JOIN tasks t ON f.task_id = t.id`
-	err = d.QueryRow(`SELECT
+	err = d.QueryRowContext(ctx, `SELECT
 		COUNT(*),
 		COUNT(*) FILTER (WHERE f.status = 'pending'),
 		COUNT(*) FILTER (WHERE f.report_state = 'submitted'),
@@ -1429,7 +1497,7 @@ func (d *DB) FindingStatsForFilter(filter FindingFilter) (*FindingStats, error) 
 	if vwhere != "" {
 		vand = vwhere + " AND "
 	}
-	rows, err := d.Query(`SELECT DISTINCT f.vulnclass`+from+vand+`f.vulnclass <> '' ORDER BY f.vulnclass`, vargs...)
+	rows, err := d.QueryContext(ctx, `SELECT DISTINCT f.vulnclass`+from+vand+`f.vulnclass <> '' ORDER BY f.vulnclass`, vargs...)
 	if err != nil {
 		return nil, err
 	}
@@ -1455,7 +1523,7 @@ func (d *DB) FindingStatsForFilter(filter FindingFilter) (*FindingStats, error) 
 	if twhere != "" {
 		taskAnd = twhere + " AND "
 	}
-	trows, err := d.Query(`SELECT f.task_id, COALESCE(t.name, ''), COALESCE(t.description, ''), COUNT(*)`+from+taskAnd+`f.task_id IS NOT NULL
+	trows, err := d.QueryContext(ctx, `SELECT f.task_id, COALESCE(t.name, ''), COALESCE(t.description, ''), COUNT(*)`+from+taskAnd+`f.task_id IS NOT NULL
 		GROUP BY f.task_id, t.name, t.description
 		ORDER BY MAX(f.created_at) DESC`, targs...)
 	if err != nil {

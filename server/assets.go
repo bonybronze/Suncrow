@@ -943,7 +943,7 @@ func (s *Server) assetOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-overview", q, 20*time.Second, func() (any, error) {
-		return as.Overview(companyID, unassigned)
+		return as.OverviewCtx(r.Context(), companyID, unassigned)
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -1000,12 +1000,12 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 	}
 	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-counts", q, 20*time.Second, func() (any, error) {
 		if unassigned {
-			return as.CountsByTypeUnassigned()
+			return as.CountsByTypeUnassignedCtx(r.Context())
 		}
 		if companyID > 0 {
-			return as.CountsByTypeForCompany(companyID)
+			return as.CountsByTypeForCompanyCtx(r.Context(), companyID)
 		}
-		return as.CountsByType()
+		return as.CountsByTypeCtx(r.Context())
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -1036,11 +1036,11 @@ func (s *Server) assetFacets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "asset-facets", q, 20*time.Second, func() (any, error) {
-		facets, err := as.FacetCountsScoped(q.Get("type"), companyID, unassigned, limit)
+		facets, err := as.FacetCountsScopedCtx(r.Context(), q.Get("type"), companyID, unassigned, limit)
 		if err != nil {
 			return nil, err
 		}
-		bands, err := as.PriorityBandCounts(q.Get("type"), companyID, unassigned)
+		bands, err := as.PriorityBandCountsCtx(r.Context(), q.Get("type"), companyID, unassigned)
 		if err != nil {
 			return nil, err
 		}

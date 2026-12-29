@@ -70,6 +70,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
+import { setVisibleInterval } from "@/lib/polling";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile, MentionDraft } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -597,27 +598,27 @@ function ChatView({
   React.useEffect(() => {
     if (!running) return;
     let live = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let inflight = false;
     const tick = async () => {
-      let keepPolling = true;
+      if (!live || inflight) return;
+      inflight = true;
       try {
         const r = await api.conversationMessages(conv.id, cursorRef.current);
         if (!live) return;
         dispatch({ type: "messagesPolled", items: r.items, running: r.running });
         cursorRef.current = Math.max(cursorRef.current, r.cursor);
-        keepPolling = r.running;
         if (!r.running) onTitleMaybeChanged(); // first-turn auto-title landed
       } catch {
-        /* transient — keep polling */
+        /* transient — the visible poller retries */
       } finally {
-        // Slow responses must not overlap another poll with the same cursor.
-        if (live && keepPolling) timer = setTimeout(() => void tick(), 1000);
+        inflight = false;
       }
     };
     void tick();
+    const stopPolling = setVisibleInterval(tick, 1000);
     return () => {
       live = false;
-      clearTimeout(timer);
+      stopPolling();
     };
   }, [running, conv.id, onTitleMaybeChanged]);
 
@@ -1193,16 +1194,13 @@ export default function ChatPage() {
   // unselected ones. Await completion so slow requests do not overlap.
   React.useEffect(() => {
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      await reloadConvs();
-      if (!disposed) timer = setTimeout(() => void poll(), 2000);
-    }
+    const poll = () => (disposed ? undefined : reloadConvs());
     void poll();
+    const stopPolling = setVisibleInterval(poll, 2000);
     return () => {
       disposed = true;
       conversationListSeq.current++;
-      clearTimeout(timer);
+      stopPolling();
     };
   }, [reloadConvs]);
 

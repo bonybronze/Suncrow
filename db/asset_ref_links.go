@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -272,6 +273,10 @@ type TaskAssetRefSummary struct {
 }
 
 func (d *DB) GetTaskAssetRefSummary(taskID int64, previewLimit int) (*TaskAssetRefSummary, error) {
+	return d.GetTaskAssetRefSummaryCtx(context.Background(), taskID, previewLimit)
+}
+
+func (d *DB) GetTaskAssetRefSummaryCtx(ctx context.Context, taskID int64, previewLimit int) (*TaskAssetRefSummary, error) {
 	if taskID <= 0 {
 		return &TaskAssetRefSummary{}, nil
 	}
@@ -279,7 +284,7 @@ func (d *DB) GetTaskAssetRefSummary(taskID int64, previewLimit int) (*TaskAssetR
 		previewLimit = 0
 	}
 	out := &TaskAssetRefSummary{}
-	if err := d.QueryRow(`
+	if err := d.QueryRowContext(ctx, `
 SELECT count(*), count(*) FILTER (WHERE r.plane <> 'external')
 FROM task_asset_refs tr
 JOIN asset_refs r ON r.id=tr.asset_ref_id
@@ -289,7 +294,7 @@ WHERE tr.task_id=$1`, taskID).Scan(&out.Total, &out.NonExternalCount); err != ni
 	if out.NonExternalCount == 0 || previewLimit == 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 SELECT tr.task_id, r.id, r.owner_scope_id,
        CASE WHEN s.kind='company' THEN 'company:' || s.company_id::text ELSE 'unassigned' END,
        r.plane, r.kind, r.ref_key, COALESCE(NULLIF(r.display_name, ''), r.ref_key),

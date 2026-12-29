@@ -96,10 +96,14 @@ func TestStreamLogsRevalidatesAccess(t *testing.T) {
 	}
 
 	admin, adminToken, _ := newStreamAuthTestUser(t, h.s, db.UserRoleAdmin)
+	oldInterval := streamRevalidateInterval
+	streamRevalidateInterval = 20 * time.Millisecond
+	t.Cleanup(func() { streamRevalidateInterval = oldInterval })
 	done := startLogStream(t, h.s, adminToken)
 	if _, err := pg.SetUserRole(admin.ID, db.UserRoleOperator); err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(30 * time.Millisecond)
 	logSink.add(LogLine{Text: "stream role revalidation"})
 	waitLogStreamClosed(t, done)
 
@@ -108,6 +112,7 @@ func TestStreamLogsRevalidatesAccess(t *testing.T) {
 	if ok, err := pg.RevokeSession(secondSession); err != nil || !ok {
 		t.Fatalf("revoke session: ok=%v err=%v", ok, err)
 	}
+	time.Sleep(30 * time.Millisecond)
 	logSink.add(LogLine{Text: "stream session revalidation"})
 	waitLogStreamClosed(t, done)
 }

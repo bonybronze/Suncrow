@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -2086,7 +2087,11 @@ func (s *AssetStore) DeleteByIDs(ids []int64) (int64, error) {
 
 // CountsByType returns asset counts per type.
 func (s *AssetStore) CountsByType() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE quality = 'ok' AND NOT ` + assetArchivedPredicateSQL("assets") + ` GROUP BY type`)
+	return s.CountsByTypeCtx(context.Background())
+}
+
+func (s *AssetStore) CountsByTypeCtx(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT type, COUNT(*) FROM assets WHERE quality = 'ok' AND NOT `+assetArchivedPredicateSQL("assets")+` GROUP BY type`)
 	if err != nil {
 		return nil, err
 	}
@@ -2096,7 +2101,11 @@ func (s *AssetStore) CountsByType() (map[string]int, error) {
 
 // CountsByTypeForCompany returns asset counts per type for one company.
 func (s *AssetStore) CountsByTypeForCompany(companyID int64) (map[string]int, error) {
-	rows, err := s.db.Query(
+	return s.CountsByTypeForCompanyCtx(context.Background(), companyID)
+}
+
+func (s *AssetStore) CountsByTypeForCompanyCtx(ctx context.Context, companyID int64) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx,
 		`SELECT type, COUNT(*) FROM assets WHERE company_id = $1 AND quality = 'ok' AND NOT `+assetArchivedPredicateSQL("assets")+` GROUP BY type`,
 		companyID,
 	)
@@ -2109,8 +2118,12 @@ func (s *AssetStore) CountsByTypeForCompany(companyID int64) (map[string]int, er
 
 // CountsByTypeUnassigned returns per-type counts for assets with no company.
 func (s *AssetStore) CountsByTypeUnassigned() (map[string]int, error) {
-	rows, err := s.db.Query(
-		`SELECT type, COUNT(*) FROM assets WHERE company_id IS NULL AND quality = 'ok' AND NOT ` + assetArchivedPredicateSQL("assets") + ` GROUP BY type`,
+	return s.CountsByTypeUnassignedCtx(context.Background())
+}
+
+func (s *AssetStore) CountsByTypeUnassignedCtx(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT type, COUNT(*) FROM assets WHERE company_id IS NULL AND quality = 'ok' AND NOT `+assetArchivedPredicateSQL("assets")+` GROUP BY type`,
 	)
 	if err != nil {
 		return nil, err
@@ -2147,13 +2160,17 @@ type AssetOverview struct {
 
 // Overview aggregates the current company/unassigned scope in one request.
 func (s *AssetStore) Overview(companyID int64, unassigned bool) (*AssetOverview, error) {
+	return s.OverviewCtx(context.Background(), companyID, unassigned)
+}
+
+func (s *AssetStore) OverviewCtx(ctx context.Context, companyID int64, unassigned bool) (*AssetOverview, error) {
 	where, args := assetOverviewScope(companyID, unassigned)
 	out := &AssetOverview{
 		ByType:       map[string]int{},
 		BySource:     map[string]int{},
 		TopCompanies: []AssetCompanyCount{},
 	}
-	if err := s.db.QueryRow(`
+	if err := s.db.QueryRowContext(ctx, `
 SELECT count(*),
        count(*) FILTER (WHERE company_id IS NOT NULL),
        count(*) FILTER (WHERE company_id IS NULL),
@@ -2198,7 +2215,7 @@ WHERE `+where, args...).Scan(
 		return nil, err
 	}
 
-	rows, err := s.db.Query(`SELECT type, count(*) FROM assets WHERE `+where+` GROUP BY type`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT type, count(*) FROM assets WHERE `+where+` GROUP BY type`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2209,7 +2226,7 @@ WHERE `+where, args...).Scan(
 	}
 	out.ByType = counts
 
-	rows, err = s.db.Query(`
+	rows, err = s.db.QueryContext(ctx, `
 SELECT primary_source_kind, count(*)
 FROM assets
 WHERE `+where+`
@@ -2232,7 +2249,7 @@ GROUP BY primary_source_kind`, args...)
 	}
 	rows.Close()
 
-	rows, err = s.db.Query(`
+	rows, err = s.db.QueryContext(ctx, `
 SELECT assets.company_id, c.name, count(*)
 FROM assets
 JOIN companies c ON c.id = assets.company_id

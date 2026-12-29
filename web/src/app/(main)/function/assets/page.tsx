@@ -111,6 +111,7 @@ import {
   resolveOwnerScopeQuery,
   updateQuery,
 } from "@/lib/navigation";
+import { setVisibleInterval } from "@/lib/polling";
 import { countryLabel } from "@/lib/region";
 import { httpStatusTone } from "@/lib/status";
 import type {
@@ -3367,24 +3368,24 @@ function AssetDetailSheet({
     if (!assetID || !asset?.url || asset.screenshot_artifact_id) return;
     let cancelled = false;
     let attempts = 0;
-    const timer = window.setInterval(async () => {
+    const stop = setVisibleInterval(async () => {
+      if (cancelled) return;
       attempts += 1;
       const next = await api.asset(assetID).catch(() => null);
       if (cancelled || !next) return;
       onAssetUpdatedRef.current(next);
       if (next.screenshot_artifact_id || attempts >= 24) {
-        window.clearInterval(timer);
+        stop();
       }
     }, 5000);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, [assetID, asset?.url, asset?.screenshot_artifact_id]);
   React.useEffect(() => {
     if (!completionIsActive(completion)) return;
-    const timer = window.setInterval(() => void refreshCompletion(), 3000);
-    return () => window.clearInterval(timer);
+    return setVisibleInterval(() => refreshCompletion(), 3000);
   }, [completion, refreshCompletion]);
   React.useEffect(() => {
     if (!assetID) {

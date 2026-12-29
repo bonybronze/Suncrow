@@ -27,6 +27,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { AssetSourceRuntime, AssetSourceRuntimeResponse } from "@/lib/asset-source-runtime";
 import { formatShortDateTime } from "@/lib/format";
+import { setVisibleInterval } from "@/lib/polling";
 import type { SSProject, SSTask } from "@/lib/types";
 
 import { AppStorePanel } from "./_components/appstore-panel";
@@ -121,8 +122,7 @@ function SourceRuntimeCard() {
 
   React.useEffect(() => {
     load();
-    const timer = window.setInterval(load, 15000);
-    return () => window.clearInterval(timer);
+    return setVisibleInterval(load, 15000);
   }, [load]);
 
   const sources: AssetSourceRuntime[] = runtime?.sources ?? [];

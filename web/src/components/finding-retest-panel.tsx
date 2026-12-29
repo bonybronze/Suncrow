@@ -17,6 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { setVisibleInterval } from "@/lib/polling";
 import type { FindingRetest } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -78,8 +79,7 @@ export function FindingRetestPanel({
 
   React.useEffect(() => {
     if (error || !items?.some(active)) return;
-    const timer = setTimeout(() => void load(), 3000);
-    return () => clearTimeout(timer);
+    return setVisibleInterval(load, 3000);
   }, [error, items, load]);
 
   const running = items?.find(active);

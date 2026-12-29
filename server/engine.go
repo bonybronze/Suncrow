@@ -180,6 +180,7 @@ type Engine struct {
 type taskRuntime struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
+	parent context.Context
 	wg     sync.WaitGroup
 }
 
@@ -349,7 +350,7 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 	rt := e.runtimes[taskID]
 	if rt == nil {
 		ctx, cancel := context.WithCancelCause(parent)
-		rt = &taskRuntime{ctx: ctx, cancel: cancel}
+		rt = &taskRuntime{ctx: ctx, cancel: cancel, parent: parent}
 		e.runtimes[taskID] = rt
 	}
 	rt.wg.Add(count)
@@ -381,6 +382,16 @@ func (e *Engine) retireTerminalRuntime(ctx context.Context, taskID string) {
 	e.started.Delete(taskID)
 	e.runtimeMu.Unlock()
 	rt.cancel(agent.AbortGoalMet)
+	// Close the race where a resume/flip to a non-terminal status lands between
+	// the caller's terminal check and this cleanup: Run would have observed the
+	// old started flag and returned early, leaving the revived task with no
+	// loops. Re-register from the parent context when the task is no longer
+	// terminal.
+	if !isTerminalStatus(e.m.TaskStatus(taskID)) {
+		if t, ok := e.m.Task(taskID); ok {
+			e.Run(rt.parent, t)
+		}
+	}
 }
 
 // Wait blocks until the task goroutines registered at the moment of the call,

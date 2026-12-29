@@ -36,6 +36,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { setVisibleInterval } from "@/lib/polling";
 import {
   applyReportTemplate,
   diffReportLines,
@@ -191,8 +192,7 @@ function IssueDetailInner() {
   React.useEffect(() => {
     if (!data) return;
     if (data.report_status !== "queued" && data.report_status !== "generating") return;
-    const timer = window.setInterval(() => void load(true), 2500);
-    return () => window.clearInterval(timer);
+    return setVisibleInterval(() => load(true), 2500);
   }, [data, load]);
 
   React.useEffect(() => {

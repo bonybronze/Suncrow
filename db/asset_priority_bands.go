@@ -1,5 +1,7 @@
 package db
 
+import "context"
+
 // AssetPriorityBandBreakdown counts external assets per rating band. Every
 // number is per asset (its highest entry score), matching the priority
 // summary attached to list rows. Unscored assets have no stored score row at
@@ -26,6 +28,10 @@ type AssetPriorityBandCounts struct {
 // reuses the best-entry LATERAL that priority sorting and filtering rely on,
 // so the sidebar numbers always reconcile with the list totals.
 func (s *AssetStore) PriorityBandCounts(typ string, companyID int64, unassigned bool) (*AssetPriorityBandCounts, error) {
+	return s.PriorityBandCountsCtx(context.Background(), typ, companyID, unassigned)
+}
+
+func (s *AssetStore) PriorityBandCountsCtx(ctx context.Context, typ string, companyID int64, unassigned bool) (*AssetPriorityBandCounts, error) {
 	query := `SELECT count(*),
        count(pri.score_id),
        count(*) FILTER (WHERE pri.score_id IS NOT NULL AND pri.effective_band = 'critical'),
@@ -41,7 +47,7 @@ WHERE quality = 'ok'
   AND ($2 = 0 OR company_id = $2)
   AND (NOT $3::boolean OR company_id IS NULL)`
 	out := &AssetPriorityBandCounts{}
-	if err := s.db.QueryRow(query, typ, companyID, unassigned).Scan(
+	if err := s.db.QueryRowContext(ctx, query, typ, companyID, unassigned).Scan(
 		&out.Total, &out.Scored,
 		&out.Bands.Critical, &out.Bands.High, &out.Bands.Normal, &out.Bands.Low,
 		&out.Bands.InsufficientData, &out.Bands.Unscored,

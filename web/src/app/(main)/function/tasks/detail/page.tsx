@@ -330,9 +330,10 @@ function TaskDetailInner() {
   );
   React.useEffect(() => {
     load();
+    if (taskTerminal) return;
     const stopPolling = setVisibleInterval(load, 5000);
     return stopPolling;
-  }, [load]);
+  }, [load, taskTerminal]);
 
   async function togglePause() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;

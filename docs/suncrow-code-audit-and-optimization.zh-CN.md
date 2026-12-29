@@ -996,6 +996,45 @@ docker compose exec -T postgres psql -U suncrow -d suncrow -P pager=off
 | 10 | 小表与统计陷阱 | `findings` 只有 36 行，却已有约 2.38 万次 Seq Scan；不能用“表小”代替调用方分析，也不能用 Seq Scan 字样直接加索引 | 5.7、D22 |
 | 11 | 方案一致性 / 实施顺序 | 原 5.11 只写评分历史保留策略，遗漏“为什么持续写重复”；原 5.9 没审 `assets` 35 个索引；原验收没有认证查询数、SSE 回放查询数、最大任务详情响应、连接池等待；全部补入顺序与闸门 | 1、1.1、5.12、7、D17–D22 |
 
+### A.7 落地后持续 review（第 13–42 轮，2026-12-29）
+
+前 11 轮是“方案有没有漏”。本段是第一批落地提交之后，对**已改代码**逐条回归和补漏，目标是确认没有“修了热点、留下竞态 / 泄漏 / 行为回退”。全部结论均经 Kali 真实 PostgreSQL 临时库与前端构建验证。
+
+| 轮次 | 关注面 | 结论 / 新发现 | 落点 |
+| ---: | --- | --- | --- |
+| 13 | SSE 日志 / 活动流逐事件鉴权 | `streamRevalidateDue` 先做内存 `pwdVersion` 判断再按 20 秒窗口查库；保留逐事件 JWT 解析是有意的（密码版本变化必须立即关流，测试依赖），高频事件上的重验已从每事件一次 DB 查询降为每 20 秒一次 | `server/principal.go`、`server/server.go`、`server/stream_auth_test.go` |
+| 14 | 首页最近发现 compact 投影 | `ListFindingCompact` 与原 `ListFindingSummariesFiltered` 的 `where()/orderBy()`、任务描述口径一致；只投影 7 个字段，不再 hydrate 资产引用和流量绑定 | `db/findings.go`、`server/server.go` |
+| 15 | 终态 runtime 回收竞态 | 修复“恢复为非终态 → 旧 runtime 清理 → 新 `Run` 看到旧 started 提前返回”的窄窗口：清理后复查状态，若非终态用父 context 重新 `Run(rt.parent, t)`；身份比较保证旧协程不会拆掉新注册 | `server/engine.go` |
+| 16 | 新增 context 版本的资源释放 | 逐个核对 `rows.Close()/rows.Err()`，无泄漏；未改变错误语义 | `db/asset_facets.go`、`db/assets.go`、`db/asset_ref_links.go`、`db/task_archives.go`、`db/exploration.go` |
+| 17 | 前端默认超时边界 | 默认 15s 仅覆盖无 signal 的短 GET；SSE 走 `sse.ts` 原生流式 fetch，不受影响；下载 / 导出 / 截图 / 报告 / traffic blob 走白名单豁免；`riskRead` 使用自己的 20s `withDeadline` | `web/src/lib/api-fetch.ts`、`web/src/lib/api.ts` |
+| 18 | 仍绕过可见性治理的轮询 | 资产详情截图（5s）与自动补全（3s）、资产同步运行时（15s）、问题详情报告生成（2.5s）、页面监控（15s）、扫描节点注册等待（4s）、聊天桥状态轮询改为 `setVisibleInterval`；截图轮询在命中或达到上限时调用 stop | 资产 / 同步 / 问题 / 页面监控 / 扫描节点 / 聊天桥页面 |
+| 19 | 首页轮询分组 | `Promise.allSettled` + 保留旧数据 + 可见性调度已覆盖 live / slow / ops；`interceptPending` 仍返回列表但首页只展示前三条 | `web/src/app/(main)/overview/page.tsx` |
+| 20 | 任务详情终态轮询 | 终态任务此前仍保留 5 秒空转定时器（`load` 提前返回但 timer 继续）；改为 `taskTerminal` 变化即停轮询，`taskTerminalRef` 保证在途请求不覆盖终态 | `web/src/app/(main)/function/tasks/detail/page.tsx` |
+| 21 | Overview Tab 轮询 | 仅激活 Tab 挂载（Radix 默认卸载非激活内容）；`terminal` 时停止 3 秒轮询；`taskCoverage` 独立失败不阻塞意图 / 发现 | `web/src/app/(main)/function/tasks/detail/_tabs/overview-tab.tsx` |
+| 22 | 慢请求中间件与 SSE 兼容 | `statusWriter` 实现 `Flush` 与 `Unwrap`；`isStreamingRequest` 按 `Upgrade` / `Accept: text/event-stream` / `/stream` / `/events` 放行；全部 SSE 路由均匹配 | `server/observability.go` |
+| 23 | 连接池观测 | `runDBStatsMonitor` 对 `pg` 为空的测试环境跳过；`pg_stat_activity` 查询带 3 秒超时且错误不致命 | `server/observability.go` |
+| 24 | 终态回收状态来源 | `TaskStatus` 与 `lifecycleSnapshot` 都读同一把 `lifecycleMu` 下的 `Status`，视图一致，不会立即再次误回收 | `server/manager.go`、`server/engine.go` |
+| 25 | Worker 错误退避 | `claimNextErr` 把 `ReadyFrontier` / `ClaimIntentToken` 错误完整上抛；`workerLoop` 800ms 起指数退避至 15s + 抖动，成功认领后复位；ctx 取消立即退出 | `server/engine.go` |
+| 26 | 侧边问答元数据迁移 | `0179_side_session_meta.sql` 与 `schema.sql` 同步；旧库回填用 `COALESCE/NULLIF` 兼容空值；`sideSnapshotMeta` 优先内存索引，未命中只查 `snapshot_at/model` 两列，不读 TOAST；SSE 鉴权从 250ms tick 降为 20s heartbeat | `db/migrations/0179_side_session_meta.sql`、`db/side_questions.go`、`server/side_questions.go` |
+| 27 | `/api/stats` 作用域 | `scope=status/task` 跳过 traffic 与资产计数；非法 scope 返回 400；全部前端调用方已传 scope，无“统计为空当 0”的误读路径 | `server/server.go` |
+| 28 | 任务页乱序响应 / 去重 | `loadSeq` 只接受最后一次请求；`lastRef` 签名不变时不重渲染；切换筛选 / 分页的旧响应不会覆盖新页 | `web/src/app/(main)/function/tasks/page.tsx` |
+| 29 | 进程内读缓存容量 | 原实现只在 `len>1024` 时清理过期项，但 TTL 内大量不同 query（如任意 `type` 值）仍可无限增长；改为清理后仍超过 1024 则整体重置，缓存仅作加速不保数据 | `server/query_cache.go` |
+| 30 | 资产聚合缓存键 | 前端 `assetOverview/assetCounts/assetFacets` 不带时间戳 cache-buster；缓存键由 global data version + 身份 + query 组成 | `web/src/lib/api.ts`、`server/query_cache.go` |
+| 31 | 方案条目对账 | 逐项核对 4.4 Token 图 `max(0, input − cache_read)`、5.5 `GetSettingsCtx` 批量读取、6.2 部署脚本只提示安全 prune；均已落地或按边界保留 | `overview/page.tsx`、`db/settings.go`、`scripts/deploy-kali.ps1` |
+| 32 | 真实 PG 回归 | 临时库验证资产计数 / 概览 / 分面、发现分页与公司 / 资产过滤、任务归档阻塞、任务列表指标；新增 compact 发现与审批 `count_only` 契约测试 | `db/*_test.go`、`server/dashboard_poll_contract_test.go` |
+| 33 | 发现列表 / 统计取消传播 | `ListFindingSummariesPageCtx`、`FindingStatsForFilterCtx` 覆盖 count、分页、严重度汇总、漏洞类 facet、任务下拉 4 条查询；server 处理函数传 `r.Context()` | `db/findings.go`、`server/server.go` |
+| 34 | 扫描列表 / 统计取消传播与合并 | 新增 `ListScanJobsCtx / ScanJobProgressCtx / ScanJobNodesCtx / ListScanNodesCtx / ScanNodeStatsCtx`；`ScanNodeStats` 由 4 次顺序 count 合并为单条带子查询 SQL，节点页 5 秒轮询减少 3 次往返 | `db/scan_plane.go`、`db/scan_nodes.go`、`server/scan.go`、`server/scan_nodes_api.go` |
+| 35 | settings 批量读取一致性 | `GetSettingsCtx` 一次 `key = ANY($1)` 并逐 key 解密；`settingsPayloadCtx` 用批量结果 + 内存值组装；未假设进程缓存一致（写路径可绕过 helper） | `db/settings.go`、`server/server.go` |
+| 36 | 认证合并查询语义 | `GetSessionPrincipalCtx` 单条 session+user 查询后仍校验 subject 一致、session 活跃 / 未过期、用户未禁用；`TouchSession` 仍按 5 分钟节流（best effort） | `server/principal.go`、`db/users.go` |
+| 37 | 审批角标索引 | `intercept_pending(status, created_at DESC)` 已存在，`count(*) WHERE status='pending'` 可走索引；`count_only=1` 不加载规则表也不映射 DTO | `db/intercept.go`、`server/intercept.go` |
+| 38 | 发现索引 | 已有 `idx_findings_time(created_at DESC)`；compact 默认按时间倒序取 8 条，未在缺少 EXPLAIN 证据时新增部分索引 | `db/schema.sql`（不改） |
+| 39 | 复核 Tab 与聊天页轮询 | 任务复核 Tab 原为 3 秒永久轮询发现列表：改为 15 秒可见性轮询，复核完成通过既有 `refreshVersion` 立即刷新；聊天页会话列表 2 秒 / 运行中消息 1 秒链式定时器改为 `setVisibleInterval`，`messagesPolled.running=false` 触发 effect 停止 | `retests-tab.tsx`、`chat/page.tsx`、`finding-retest-panel.tsx` |
+| 40 | 其它定时器核查 | 任务页 1 秒时钟已受 `hasRunning` 条件约束；其余 `setInterval` 仅本地时钟（sessions 1.5s / broadcast 30s / llm 60s），不发请求；审批行详情 5 秒只在 pending/awaiting_result 时存在 | 对应页面 |
+| 41 | 生命周期取舍确认 | 终态 runtime 被取消并从 `runtimes` 移除后，`Wait` 不再等待其已取消协程自然退出；这些协程已无新认领且由 ctx 立即取消，换取的是终态任务不再残留周期 goroutine | `server/engine.go` |
+| 42 | 全量回归 | `go build ./...`、`go vet ./db ./server`、`go test ./...`（仅 `link.TestUpgradeAndYamuxHello` 为基线既有环境失败，与改动无关，单独复跑稳定复现）；PG 定向回归全过；`tsc`、Biome error 级、`next build`、前端 polling/deadline/i18n 单测全过 | 全仓库 |
+
+**A.7 阶段结论**：方案内的 P0/P1 热路径与轮询治理已全部落地；本轮新增 21 个 context 版本、2 个契约测试，修正 6 类“可见性 / 终态 / 缓存 / 竞态”残留。未新增索引、未删除历史数据、未改 Planner 状态机语义。后续如果继续优化，仍按 5.9 / 5.11 的证据门槛推进（先建观察窗口，再决定关联表收敛与索引调整）。
+
 ## 附录 B：ARTEX 上游近期更新评审（2026-12-26，保留）
 
 范围：`upstream/main` `5bac165c`，相对本地上次缓存 `9c5069c6`（12-17）共 429 个提交，其中 80 个功能提交。按 `docs/UPSTREAM.md`：不 merge，人工适配，提交信息记录上游 commit。以下只列对 Suncrow 有实际价值或容易被误判的。

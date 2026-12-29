@@ -27,6 +27,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useClientPagination } from "@/hooks/use-client-pagination";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { setVisibleInterval } from "@/lib/polling";
 import type { Company, PageMonitor } from "@/lib/types";
 
 import { ScanResourcesTabs } from "../_components/scan-resources-tabs";
@@ -82,8 +83,7 @@ export default function PageMonitorsPage() {
   }, [load]);
 
   React.useEffect(() => {
-    const timer = setInterval(() => void load(), 15000);
-    return () => clearInterval(timer);
+    return setVisibleInterval(() => load(), 15000);
   }, [load]);
 
   const create = async () => {

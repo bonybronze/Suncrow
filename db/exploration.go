@@ -2087,7 +2087,11 @@ func (d *DB) TaskListMetricsRecentCtx(ctx context.Context, limit int) (map[int64
 // exploration expID, with the same laterals as TaskListMetricsAll. A missing or
 // deleted task gives zero metrics, as a missing key of TaskListMetricsAll does.
 func (d *DB) TaskListMetrics(expID int64) (TaskListMetrics, error) {
-	_, metrics, err := scanTaskListMetrics(d.QueryRow(taskListMetricsQuery+` AND task.exploration_id=$1`, expID))
+	return d.TaskListMetricsCtx(context.Background(), expID)
+}
+
+func (d *DB) TaskListMetricsCtx(ctx context.Context, expID int64) (TaskListMetrics, error) {
+	_, metrics, err := scanTaskListMetrics(d.QueryRowContext(ctx, taskListMetricsQuery+` AND task.exploration_id=$1`, expID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return TaskListMetrics{}, nil
 	}

@@ -19,13 +19,13 @@ func (s *Server) listScanNodes(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
-	items, err := store.ListScanNodes(r.URL.Query().Get("include_deleted") == "1")
+	items, err := store.ListScanNodesCtx(r.Context(), r.URL.Query().Get("include_deleted") == "1")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.enrichScanNodes(items)
-	stats, _ := store.ScanNodeStats()
+	stats, _ := store.ScanNodeStatsCtx(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes": items, "count": len(items), "stats": stats,
 		"auto_upgrade": s.scanAutoUpgradeConfig(store),

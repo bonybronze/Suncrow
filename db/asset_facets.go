@@ -1,6 +1,9 @@
 package db
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // AssetFacetValue is one selectable value inside a facet group.
 type AssetFacetValue struct {
@@ -92,12 +95,16 @@ func (s *AssetStore) FacetCounts(typ string, companyID int64, limit int) (*Asset
 // FacetCountsScoped is FacetCounts with an optional "only unassigned assets"
 // scope. companyID and unassigned are mutually exclusive in the HTTP layer.
 func (s *AssetStore) FacetCountsScoped(typ string, companyID int64, unassigned bool, limit int) (*AssetFacets, error) {
+	return s.FacetCountsScopedCtx(context.Background(), typ, companyID, unassigned, limit)
+}
+
+func (s *AssetStore) FacetCountsScopedCtx(ctx context.Context, typ string, companyID int64, unassigned bool, limit int) (*AssetFacets, error) {
 	if limit <= 0 {
 		limit = 12
 	} else if limit > 50 {
 		limit = 50
 	}
-	rows, err := s.db.Query(assetFacetSQL, typ, companyID, limit, unassigned)
+	rows, err := s.db.QueryContext(ctx, assetFacetSQL, typ, companyID, limit, unassigned)
 	if err != nil {
 		return nil, err
 	}
@@ -122,10 +129,10 @@ func (s *AssetStore) FacetCountsScoped(typ string, companyID int64, unassigned b
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.attachFaviconIcons(out, typ, companyID, unassigned); err != nil {
+	if err := s.attachFaviconIconsCtx(ctx, out, typ, companyID, unassigned); err != nil {
 		return nil, err
 	}
-	if err := s.attachRelationKindsFacet(out, typ, companyID, unassigned); err != nil {
+	if err := s.attachRelationKindsFacetCtx(ctx, out, typ, companyID, unassigned); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -135,7 +142,11 @@ func (s *AssetStore) FacetCountsScoped(typ string, companyID int64, unassigned b
 // external facet sidebar. It keeps the same scope rules as the main facet
 // query and the shared relation visibility predicate.
 func (s *AssetStore) attachRelationKindsFacet(out *AssetFacets, typ string, companyID int64, unassigned bool) error {
-	rows, err := s.db.Query(`
+	return s.attachRelationKindsFacetCtx(context.Background(), out, typ, companyID, unassigned)
+}
+
+func (s *AssetStore) attachRelationKindsFacetCtx(ctx context.Context, out *AssetFacets, typ string, companyID int64, unassigned bool) error {
+	rows, err := s.db.QueryContext(ctx, `
 SELECT rel.relation_kind, count(DISTINCT a.id)
 FROM assets a
 JOIN asset_refs r ON r.plane = 'external' AND r.local_id = a.id
@@ -193,6 +204,10 @@ ORDER BY favicon_mmh3, last_seen DESC`
 // attachFaviconIcons fills the icon dimension with one recent URL per hash.
 // The facet query only counts values; the hash alone cannot be rendered.
 func (s *AssetStore) attachFaviconIcons(facets *AssetFacets, typ string, companyID int64, unassigned bool) error {
+	return s.attachFaviconIconsCtx(context.Background(), facets, typ, companyID, unassigned)
+}
+
+func (s *AssetStore) attachFaviconIconsCtx(ctx context.Context, facets *AssetFacets, typ string, companyID int64, unassigned bool) error {
 	var target *AssetFacetGroup
 	for i := range facets.Groups {
 		if facets.Groups[i].Key == "favicon" {
@@ -203,7 +218,7 @@ func (s *AssetStore) attachFaviconIcons(facets *AssetFacets, typ string, company
 	if target == nil {
 		return nil
 	}
-	rows, err := s.db.Query(faviconIconSQL, typ, companyID, unassigned)
+	rows, err := s.db.QueryContext(ctx, faviconIconSQL, typ, companyID, unassigned)
 	if err != nil {
 		return err
 	}

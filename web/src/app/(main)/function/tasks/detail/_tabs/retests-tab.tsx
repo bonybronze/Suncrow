@@ -17,6 +17,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { setVisibleInterval } from "@/lib/polling";
 import type { Finding } from "@/lib/types";
 
 import { initialRetestsTabState, retestsTabReducer } from "../_state/retests-tab.reducer";
@@ -33,10 +34,11 @@ export function RetestsTab({ taskId }: { taskId: string }) {
   const refresh = React.useCallback(() => dispatch({ type: "refreshRequested" }), []);
 
   // Only this task's own findings, including those without graph nodes.
-  // Fetch history only for the selection, and wait for each poll to finish.
+  // The list is the tab's shared source for every finding, so keep it fresh on
+  // a low-frequency visible-only poll; retest completion uses refreshVersion
+  // for an immediate refresh instead of a 3s always-on loop.
   React.useEffect(() => {
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
     async function load() {
       try {
         const result = await api.findingsPage({ task: taskId, page, pageSize: size, sort: "time" });
@@ -49,15 +51,14 @@ export function RetestsTab({ taskId }: { taskId: string }) {
         dispatch({ type: "pageLoaded", data: result });
       } catch (e) {
         if (!disposed) dispatch({ type: "loadFailed", error: (e as Error).message });
-      } finally {
-        if (!disposed) timer = setTimeout(() => void load(), 3000);
       }
     }
     void refreshVersion; // Refresh triage immediately after a retest completes.
     void load();
+    const stopPolling = setVisibleInterval(load, 15_000);
     return () => {
       disposed = true;
-      clearTimeout(timer);
+      stopPolling();
     };
   }, [taskId, page, size, refreshVersion]);
 

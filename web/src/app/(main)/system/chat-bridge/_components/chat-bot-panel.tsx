@@ -16,6 +16,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { setVisibleInterval } from "@/lib/polling";
 import type { AdminUserSummary, ChatBridgeStatus, ChatBridgeUserLink } from "@/lib/types";
 
 import { chatBridgePageReducer, initialChatBridgePageState } from "../_state/chat-bridge-page.reducer";
@@ -148,12 +149,13 @@ export function ChatBotPanel() {
     void loadLinks();
     void loadApprovalUsers();
     // Only the status is refreshed; the form keeps what the operator is typing.
-    const id = window.setInterval(() => {
-      load(false).catch(() => {
-        // A missed refresh is retried on the next tick; the status card keeps its last value.
-      });
-    }, STATUS_POLL_MS);
-    return () => window.clearInterval(id);
+    return setVisibleInterval(
+      () =>
+        load(false).catch(() => {
+          // A missed refresh is retried on the next tick; the status card keeps its last value.
+        }),
+      STATUS_POLL_MS,
+    );
   }, [load, loadLinks, loadApprovalUsers]);
 
   const storedToken = typeof bridge?.config.bot_token === "string" ? bridge.config.bot_token : "";

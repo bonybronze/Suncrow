@@ -101,6 +101,11 @@ export function useSideQuestions(parent: string | null) {
     [parent, restoreFailedDraft],
   );
 
+  // The parent-change effect below already fetches history for a new parent;
+  // the visibility poller skips its own immediate fetch for that same parent
+  // so opening the panel does not issue two identical history requests.
+  const loadedParentRef = useRef<string>("");
+
   useEffect(() => {
     epoch.current++;
     setStateParent(parent);
@@ -123,6 +128,7 @@ export function useSideQuestions(parent: string | null) {
       setLoading(false);
       return;
     }
+    loadedParentRef.current = parent;
     const version = epoch.current;
     setLoading(true);
     void sideAPI
@@ -146,8 +152,14 @@ export function useSideQuestions(parent: string | null) {
   }, [parent]);
 
   useEffect(() => {
-    if (!open || !parent) return;
-    void load();
+    if (!open || !parent) {
+      loadedParentRef.current = "";
+      return;
+    }
+    if (loadedParentRef.current !== parent) {
+      loadedParentRef.current = parent;
+      void load();
+    }
     const stopPolling = setVisibleInterval(() => void load(), 10_000);
     return stopPolling;
   }, [open, parent, load]);

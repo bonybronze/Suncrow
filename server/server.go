@@ -2157,7 +2157,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	var archiveBlockers map[int64]int64
 	if paged {
-		archiveBlockers, err = s.m.PG().TaskArchiveBlockersFor(taskIDs)
+		archiveBlockers, err = s.m.PG().TaskArchiveBlockersForCtx(r.Context(), taskIDs)
 	} else {
 		archiveBlockers, err = s.m.PG().TaskArchiveBlockers()
 	}
@@ -2252,7 +2252,7 @@ func (s *Server) taskSummary(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(t.ID, 10, 64)
 		recentIDs = append(recentIDs, id)
 	}
-	blockers, err := s.m.PG().TaskArchiveBlockersFor(recentIDs)
+	blockers, err := s.m.PG().TaskArchiveBlockersForCtx(r.Context(), recentIDs)
 	if err != nil {
 		log.Printf("[tasks] summary archive blocker query failed: %v", err)
 		blockers = nil
@@ -3292,14 +3292,14 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
-	metrics, err := s.m.PG().TaskListMetrics(t.ExpID)
+	metrics, err := s.m.PG().TaskListMetricsCtx(r.Context(), t.ExpID)
 	if err != nil {
 		log.Printf("[tasks] detail metrics query failed for %s — metrics zeroed: %v", t.ID, err)
 	}
 	s.applyTaskMetrics(&dto, t, metrics)
 	// Best effort: only this task's blocker, not the whole relation table.
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	blocker, _ := s.m.PG().TaskArchiveBlocker(taskID)
+	blocker, _ := s.m.PG().TaskArchiveBlockerCtx(r.Context(), taskID)
 	applyTaskArchiveBlockerID(&dto, blocker)
 	// Best effort: a failed read leaves planning out, as when no row exists.
 	if t.Store != nil {
@@ -3328,7 +3328,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		detail.AssetRefs = taskAssetRefDTOs(refs)
 		detail.NonExternalRefPreview = taskAssetRefDTOs(preview)
 	} else {
-		summary, err := s.m.PG().GetTaskAssetRefSummary(taskID, 8)
+		summary, err := s.m.PG().GetTaskAssetRefSummaryCtx(r.Context(), taskID, 8)
 		if err != nil {
 			log.Printf("[tasks] detail asset ref summary query failed for %s: %v", t.ID, err)
 			writeErr(w, http.StatusServiceUnavailable, "task asset references unavailable")
@@ -3640,7 +3640,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 			if limit > 50 {
 				limit = 50
 			}
-			fs, err := s.m.pg.ListFindingSummariesFiltered(findingFilterFromQuery(q), limit)
+			fs, err := s.m.pg.ListFindingCompactCtx(r.Context(), findingFilterFromQuery(q), limit)
 			if err != nil {
 				writeErr(w, http.StatusServiceUnavailable, "findings unavailable")
 				return
@@ -3648,15 +3648,13 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 			out := make([]FindingCompactDTO, 0, len(fs))
 			for _, f := range fs {
 				item := FindingCompactDTO{
-					ID:        i64s(f.ID),
-					Severity:  f.Severity,
-					VulnClass: f.VulnClass,
-					Name:      f.Name,
-					Summary:   f.Summary,
-					TS:        rfc3339(f.CreatedAt),
-				}
-				if f.TaskID != nil {
-					item.TaskDescription = f.TaskDescription
+					ID:              i64s(f.ID),
+					Severity:        f.Severity,
+					VulnClass:       f.VulnClass,
+					Name:            f.Name,
+					Summary:         f.Summary,
+					TaskDescription: f.TaskDescription,
+					TS:              rfc3339(f.CreatedAt),
 				}
 				out = append(out, item)
 			}
@@ -3679,7 +3677,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		}
 		page := findingPaginationParam(q.Get("page"), 1, 0)
 		limit := findingPaginationParam(q.Get("limit"), 20, 200)
-		fs, total, err := s.m.pg.ListFindingSummariesPage(findingFilterFromQuery(q), page, limit)
+		fs, total, err := s.m.pg.ListFindingSummariesPageCtx(r.Context(), findingFilterFromQuery(q), page, limit)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -3809,7 +3807,7 @@ func (s *Server) findingStats(w http.ResponseWriter, r *http.Request) {
 	// Counts and facets use the same filter application as the list, group,
 	// asset-tree and export endpoints.
 	value, err := s.cachedJSONRead(r.Context(), principalFromContext(r), "finding-stats", r.URL.Query(), 15*time.Second, func() (any, error) {
-		return s.m.pg.FindingStatsForFilter(findingFilterFromQuery(r.URL.Query()))
+		return s.m.pg.FindingStatsForFilterCtx(r.Context(), findingFilterFromQuery(r.URL.Query()))
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -4956,13 +4954,13 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			if l.Seq <= since {
 				continue
 			}
-			if !s.streamAllowed(tok, perm.SystemAdmin) {
+			if !s.streamRevalidateDue(tok, perm.SystemAdmin, &lastAuth) {
 				return
 			}
 			since = l.Seq
 			send(l)
 		case <-ping.C:
-			if !s.streamAllowed(tok, perm.SystemAdmin) {
+			if !s.streamRevalidateDue(tok, perm.SystemAdmin, &lastAuth) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -5068,13 +5066,13 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			if intentPtr != nil && (a.NodeID == nil || *a.NodeID != *intentPtr) {
 				continue // scoped session: only this intent's steps
 			}
-			if !s.streamAllowed(tok, perm.View) {
+			if !s.streamRevalidateDue(tok, perm.View, &lastAuth) {
 				return
 			}
 			since = a.ID
 			sendSSE(a)
 		case <-ping.C:
-			if !s.streamAllowed(tok, perm.View) {
+			if !s.streamRevalidateDue(tok, perm.View, &lastAuth) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -175,16 +176,21 @@ func newOpaqueToken(prefix string) (string, error) {
 
 // ListScanNodes returns non-deleted nodes first.
 func (s *ScanStore) ListScanNodes(includeDeleted bool) ([]scan.Node, error) {
+	return s.ListScanNodesCtx(context.Background(), includeDeleted)
+}
+
+// ListScanNodesCtx is ListScanNodes with request cancellation.
+func (s *ScanStore) ListScanNodesCtx(ctx context.Context, includeDeleted bool) ([]scan.Node, error) {
 	where := `WHERE deleted_at IS NULL`
 	if includeDeleted {
 		where = ``
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT id, name, kind, managed_by, deletable, desired_state, status, instance_id,
        priority, token_hash, token_revoked_at, capabilities, max_concurrency, labels,
        version, registered_at, last_heartbeat, last_error, last_error_at,
        disabled_at, drained_at, deleted_at, created_at, control_plane_url
-FROM scan_nodes ` + where + ` ORDER BY kind, priority, id`)
+FROM scan_nodes `+where+` ORDER BY kind, priority, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1596,17 +1602,19 @@ GROUP BY lease_node_id`, nodeIDs)
 
 // ScanNodeStats returns collection counters for the node page.
 func (s *ScanStore) ScanNodeStats() (map[string]any, error) {
+	return s.ScanNodeStatsCtx(context.Background())
+}
+
+// ScanNodeStatsCtx is ScanNodeStats with request cancellation. The four counts
+// share one round trip instead of four sequential queries on every node poll.
+func (s *ScanStore) ScanNodeStatsCtx(ctx context.Context) (map[string]any, error) {
 	var nodes, online, activeLeases, runs int
-	if err := s.db.QueryRow(`SELECT count(*) FROM scan_nodes WHERE deleted_at IS NULL`).Scan(&nodes); err != nil {
-		return nil, err
-	}
-	if err := s.db.QueryRow(`SELECT count(*) FROM scan_nodes WHERE deleted_at IS NULL AND status='online'`).Scan(&online); err != nil {
-		return nil, err
-	}
-	if err := s.db.QueryRow(`SELECT count(*) FROM scan_work_items WHERE state IN ('leased','running')`).Scan(&activeLeases); err != nil {
-		return nil, err
-	}
-	if err := s.db.QueryRow(`SELECT count(*) FROM scan_runs WHERE status='running'`).Scan(&runs); err != nil {
+	err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM scan_nodes WHERE deleted_at IS NULL),
+		(SELECT count(*) FROM scan_nodes WHERE deleted_at IS NULL AND status='online'),
+		(SELECT count(*) FROM scan_work_items WHERE state IN ('leased','running')),
+		(SELECT count(*) FROM scan_runs WHERE status='running')`).Scan(&nodes, &online, &activeLeases, &runs)
+	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"nodes": nodes, "online": online, "active_leases": activeLeases, "running_runs": runs}, nil

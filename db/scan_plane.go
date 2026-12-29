@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -135,9 +136,14 @@ func scanJobWhere(filter scan.JobFilter) (string, []any) {
 
 // ListScanJobs returns one newest-first page plus the full match count.
 func (s *ScanStore) ListScanJobs(filter scan.JobFilter) ([]scan.Job, int, error) {
+	return s.ListScanJobsCtx(context.Background(), filter)
+}
+
+// ListScanJobsCtx is ListScanJobs with request cancellation.
+func (s *ScanStore) ListScanJobsCtx(ctx context.Context, filter scan.JobFilter) ([]scan.Job, int, error) {
 	where, args := scanJobWhere(filter)
 	var total int
-	if err := s.db.QueryRow(`SELECT count(*)`+scanJobFrom+` WHERE `+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*)`+scanJobFrom+` WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -155,7 +161,7 @@ func (s *ScanStore) ListScanJobs(filter scan.JobFilter) ([]scan.Job, int, error)
 	args = append(args, limit, offset)
 	query := `SELECT ` + scanJobCols + scanJobFrom + ` WHERE ` + where +
 		fmt.Sprintf(` ORDER BY j.id DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args))
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -178,11 +184,16 @@ func (s *ScanStore) ListScanJobs(filter scan.JobFilter) ([]scan.Job, int, error)
 // ScanJobProgress returns per-job work/observation/candidate counts for the
 // list view in one round trip.
 func (s *ScanStore) ScanJobProgress(jobIDs []int64) (map[int64]scan.JobProgress, error) {
+	return s.ScanJobProgressCtx(context.Background(), jobIDs)
+}
+
+// ScanJobProgressCtx is ScanJobProgress with request cancellation.
+func (s *ScanStore) ScanJobProgressCtx(ctx context.Context, jobIDs []int64) (map[int64]scan.JobProgress, error) {
 	out := make(map[int64]scan.JobProgress, len(jobIDs))
 	if len(jobIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 WITH ids AS (SELECT unnest($1::bigint[]) AS job_id),
 w AS (
     SELECT job_id, count(*) AS total,
@@ -218,7 +229,7 @@ LEFT JOIN c ON c.job_id=ids.job_id`, jobIDs)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	nodes, err := s.ScanJobNodes(jobIDs)
+	nodes, err := s.ScanJobNodesCtx(ctx, jobIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -232,11 +243,16 @@ LEFT JOIN c ON c.job_id=ids.job_id`, jobIDs)
 // ScanJobNodes returns the nodes that actually ran work for each job,
 // aggregated from immutable scan_runs snapshots keyed by node name.
 func (s *ScanStore) ScanJobNodes(jobIDs []int64) (map[int64][]scan.JobNodeUsage, error) {
+	return s.ScanJobNodesCtx(context.Background(), jobIDs)
+}
+
+// ScanJobNodesCtx is ScanJobNodes with request cancellation.
+func (s *ScanStore) ScanJobNodesCtx(ctx context.Context, jobIDs []int64) (map[int64][]scan.JobNodeUsage, error) {
 	out := make(map[int64][]scan.JobNodeUsage, len(jobIDs))
 	if len(jobIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT w.job_id, n.id, n.name, n.kind,
        count(*) AS runs,
        count(*) FILTER (WHERE r.status='running') AS running,

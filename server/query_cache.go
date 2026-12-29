@@ -47,6 +47,12 @@ func (s *Server) cachedJSONRead(
 				delete(s.readCache, itemKey)
 			}
 		}
+		// Caller-controlled query strings (for example the asset type facet)
+		// can mint unbounded keys inside one TTL window; reset instead of
+		// growing without limit. Dropping warm entries is only a perf cost.
+		if len(s.readCache) > 1024 {
+			s.readCache = make(map[string]queryCacheEntry)
+		}
 	}
 	s.readCacheMu.Unlock()
 	value, err := load()

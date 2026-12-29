@@ -2577,10 +2577,10 @@ function DeployDialog({
       }
     };
     void check();
-    const timer = window.setInterval(() => void check(), 4000);
+    const stop = setVisibleInterval(check, 4000);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, [open, issued, waiting, existingNodeIDs, onEnrolled]);
 

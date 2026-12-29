@@ -114,11 +114,15 @@ GROUP BY relation.source_task_id`)
 // only examines the requested source tasks so a page render does not aggregate
 // the whole relation table.
 func (d *DB) TaskArchiveBlockersFor(taskIDs []int64) (map[int64]int64, error) {
+	return d.TaskArchiveBlockersForCtx(context.Background(), taskIDs)
+}
+
+func (d *DB) TaskArchiveBlockersForCtx(ctx context.Context, taskIDs []int64) (map[int64]int64, error) {
 	blockers := map[int64]int64{}
 	if len(taskIDs) == 0 {
 		return blockers, nil
 	}
-	rows, err := d.Query(`SELECT relation.source_task_id, MIN(child.id)`+archiveBlockerScope+`
+	rows, err := d.QueryContext(ctx, `SELECT relation.source_task_id, MIN(child.id)`+archiveBlockerScope+`
 AND relation.source_task_id = ANY($1::bigint[])
 GROUP BY relation.source_task_id`, int64Array(taskIDs))
 	if err != nil {
@@ -139,8 +143,12 @@ GROUP BY relation.source_task_id`, int64Array(taskIDs))
 // 0 when nothing blocks it. Same rules as TaskArchiveBlockers, scoped to one
 // source task so getTask does not aggregate the whole relation table per poll.
 func (d *DB) TaskArchiveBlocker(taskID int64) (int64, error) {
+	return d.TaskArchiveBlockerCtx(context.Background(), taskID)
+}
+
+func (d *DB) TaskArchiveBlockerCtx(ctx context.Context, taskID int64) (int64, error) {
 	var dependent sql.NullInt64
-	if err := d.QueryRow(`SELECT MIN(child.id)`+archiveBlockerScope+`
+	if err := d.QueryRowContext(ctx, `SELECT MIN(child.id)`+archiveBlockerScope+`
 AND relation.source_task_id=$1`, taskID).Scan(&dependent); err != nil {
 		return 0, err
 	}

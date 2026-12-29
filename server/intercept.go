@@ -722,6 +722,15 @@ func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
+	if r.URL.Query().Get("count_only") == "1" {
+		n, err := pg.CountPendingInterceptsCtx(r.Context())
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"count": n})
+		return
+	}
 	pending, err := pg.ListPendingIntercepts()
 	if err != nil {
 		writeErr(w, 500, err.Error())

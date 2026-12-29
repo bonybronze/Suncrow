@@ -36,7 +36,7 @@ func (s *Server) listScanJobs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	jobs, total, err := store.ListScanJobs(filter)
+	jobs, total, err := store.ListScanJobsCtx(r.Context(), filter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -45,7 +45,7 @@ func (s *Server) listScanJobs(w http.ResponseWriter, r *http.Request) {
 	for _, job := range jobs {
 		ids = append(ids, job.ID)
 	}
-	progress, err := store.ScanJobProgress(ids)
+	progress, err := store.ScanJobProgressCtx(r.Context(), ids)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
