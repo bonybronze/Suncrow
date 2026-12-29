@@ -63,12 +63,20 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 	}
 }
 
-// compactionMaxTokens is the output cap of one compaction summary when the
-// profile sets none, or a smaller one.
-const compactionMaxTokens = 1500
+const (
+	// compactionDefaultMaxTokens is the output cap of one compaction summary when
+	// the profile sets none, or a smaller one. Reasoning models count their hidden
+	// thinking against max_tokens, so a tight cap (the old 1500) was often spent
+	// before the model wrote a single summary token and the digest was truncated.
+	compactionDefaultMaxTokens = 8192
+	// compactionCeilingMaxTokens bounds the retry ladder after a truncated
+	// summary: an unusually large block can still be consolidated, while one
+	// background call never spends without bound.
+	compactionCeilingMaxTokens = 32768
+)
 
 // SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap
-// above compactionMaxTokens raises the summary's cap to it, so models whose
+// above compactionDefaultMaxTokens raises the summary's cap to it, so models whose
 // thinking counts against max_tokens can still finish the summary.
 func (c *Compactor) SetMaxTokens(fn func() int) {
 	if c == nil {
@@ -78,12 +86,13 @@ func (c *Compactor) SetMaxTokens(fn func() int) {
 }
 
 func (c *Compactor) maxTokens() int {
+	limit := compactionDefaultMaxTokens
 	if c.maxTokensFn != nil {
-		if n := c.maxTokensFn(); n > compactionMaxTokens {
-			return n
+		if n := c.maxTokensFn(); n > limit {
+			limit = n
 		}
 	}
-	return compactionMaxTokens
+	return limit
 }
 
 // OnPlannerRound is the single entry the planner calls each wake-up. It bumps the
@@ -602,32 +611,113 @@ func isThinkingBetweenToolsError(err error) bool {
 	return strings.Contains(msg, "between_tools") && strings.Contains(msg, "thinking")
 }
 
-// compress runs the §4 body LLM call on one block. Uses the same model the agent
-// runs on without forcing thinking.type="disabled" (models such as Claude Sonnet
-// 5.5 reject {"type":"disabled"} with HTTP 400; inheriting the profile's working
-// thinking setting avoids sending an unsupported parameter, #550).
-func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
+// compactionTruncatedStop reports whether a provider stop reason means the
+// summary was cut off by the output cap. Providers differ on the field name:
+// chat-completions uses max_tokens, Anthropic length, and the Responses API
+// max_output_tokens.
+func compactionTruncatedStop(stop string) bool {
+	switch strings.ToLower(strings.TrimSpace(stop)) {
+	case "max_tokens", "length", "max_output_tokens":
+		return true
+	}
+	return false
+}
+
+// compactionCapRejected reports whether the provider refused the request
+// because the requested output cap exceeds what the model allows. Gateways word
+// this as a 400 naming a max-token field plus a bound ("too large", "at most",
+// "maximum", "invalid", ...). A profile whose gateway rejects the cap can then
+// fall back to the provider default instead of losing every compaction.
+func compactionCapRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	field := strings.Contains(text, "max_tokens") ||
+		strings.Contains(text, "max_completion_tokens") ||
+		strings.Contains(text, "max_output_tokens") ||
+		strings.Contains(text, "completion tokens") ||
+		strings.Contains(text, "output tokens")
+	if !field {
+		return false
+	}
+	for _, hint := range []string{
+		"too large", "too big", "too many", "exceed", "at most", "maximum",
+		"must be less", "must be <=", "must be <", "out of range", "invalid",
+		"greater than", "upper bound", "limit",
+	} {
+		if strings.Contains(text, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+// completeSummary runs one §4 body call with the given output cap. Uses the same
+// model the agent runs on without forcing thinking.type="disabled" (models such
+// as Claude Sonnet 5.5 reject {"type":"disabled"} with HTTP 400; inheriting the
+// profile's working thinking setting avoids sending an unsupported parameter,
+// #550).
+func (c *Compactor) completeSummary(ctx context.Context, input string, maxTokens int) (llm.Message, string, error) {
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystem},
-		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
-		MaxTokens: c.maxTokens(),
+		Messages:  []llm.Message{llm.UserText(input)},
+		MaxTokens: maxTokens,
 	}
 	msg, stop, _, err := c.prov.Complete(ctx, req)
 	if err != nil && isThinkingBetweenToolsError(err) {
 		req.Thinking = "between_tools"
 		msg, stop, _, err = c.prov.Complete(ctx, req)
 	}
-	if err != nil {
-		return "", err
+	return msg, stop, err
+}
+
+// compress runs the §4 body LLM call on one block. When the summary is cut off by
+// the output cap it retries with a doubled cap (up to compactionCeilingMaxTokens)
+// rather than failing the block outright. If the provider rejects the requested
+// cap as too large for the model, it retries once without an explicit cap so the
+// server default decides.
+func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
+	input := buildCompressionInput(g, b, nodeByID)
+	limit := c.maxTokens()
+	ceiling := max(limit, compactionCeilingMaxTokens)
+	allowUncappedFallback := true
+	var truncated string
+	for {
+		msg, stop, err := c.completeSummary(ctx, input, limit)
+		if err != nil {
+			if allowUncappedFallback && limit > 0 && compactionCapRejected(err) {
+				allowUncappedFallback = false
+				slog.Warn("[compaction] provider rejected the summary output cap; retrying with the server default",
+					"block", b.Members, "max_tokens", limit, "err", err)
+				limit = 0
+				continue
+			}
+			return "", err
+		}
+		if !compactionTruncatedStop(stop) {
+			body := strings.TrimSpace(msg.Text())
+			if body == "" {
+				return "", fmt.Errorf("empty body from model")
+			}
+			return body, nil
+		}
+		truncated = strings.ToLower(strings.TrimSpace(stop))
+		if limit <= 0 {
+			break
+		}
+		next := min(limit*2, ceiling)
+		if next <= limit {
+			break
+		}
+		slog.Warn("[compaction] summary truncated; retrying with a larger output cap",
+			"block", b.Members, "stop", truncated, "max_tokens", limit, "next_max_tokens", next)
+		limit = next
 	}
-	if stop == "max_tokens" || stop == "length" {
-		return "", fmt.Errorf("compaction summary truncated (%s)", stop)
+	if limit > 0 {
+		return "", fmt.Errorf("compaction summary truncated (%s, max_tokens=%d)", truncated, limit)
 	}
-	body := strings.TrimSpace(msg.Text())
-	if body == "" {
-		return "", fmt.Errorf("empty body from model")
-	}
-	return body, nil
+	return "", fmt.Errorf("compaction summary truncated (%s)", truncated)
 }
 
 // compressionSystem is the compactor's full system prompt: the §4 body prompt plus
