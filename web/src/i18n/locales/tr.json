@@ -6989,5 +6989,7 @@
   "A pending upgrade is queued. Re-submitting updates its target.": "Bekleyen bir yükseltme var. Yeniden göndermek hedefini günceller.",
   "MAC addresses": "MAC adresleri",
   "Workgroup": "Çalışma grubu",
-  "Join state": "Katılım durumu"
+  "Join state": "Katılım durumu",
+  "No archived assets": "Arşivlenmiş varlık yok",
+  "Archived assets appear here after you archive them.": "Arşivlenen varlıklar, arşivlendikten sonra burada görünür."
 }

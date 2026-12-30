@@ -57,6 +57,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useQueryState } from "@/hooks/use-query-state";
+import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
 import { updateQuery } from "@/lib/navigation";
@@ -334,6 +335,132 @@ const FIELD_LABELS: Record<string, string> = {
   linked_ad_domain_count: "关联 AD 域数量",
 };
 
+const FIELD_LABELS_EN: Record<string, string> = {
+  host_key: "Host key",
+  hostname: "Hostname",
+  fqdn: "FQDN",
+  ip_addresses: "IP addresses",
+  mac_addresses: "MAC addresses",
+  operating_system: "Operating system",
+  join_state: "Join state",
+  workgroup_name: "Workgroup",
+  critical_roles: "Critical roles",
+  domain_key: "Domain key",
+  domain_sid: "Domain SID",
+  netbios: "NetBIOS",
+  forest_root_domain: "Forest root domain",
+  identity_key: "Identity key",
+  identity_source: "Identity source",
+  object_guid: "Object GUID",
+  sid: "SID",
+  username: "Username",
+  upn: "UPN",
+  display_name: "Display name",
+  subtype: "Subtype",
+  account_enabled: "Account enabled",
+  is_admin: "Administrator",
+  roles: "Roles / groups",
+  group_names: "Groups",
+  service_key: "Service key",
+  sub_type: "Subtype",
+  transport: "Transport",
+  port: "Port",
+  protocol: "Protocol",
+  service_name: "Service name",
+  product: "Product",
+  version: "Version",
+  banner: "Banner",
+  auth_method: "Authentication",
+  app_key: "App key",
+  name: "Name",
+  url: "URL",
+  tech_stack: "Tech stack",
+  endpoint_key: "Endpoint key",
+  path: "Path",
+  method: "Method",
+  tenant_id: "Tenant ID",
+  verified_domains: "Verified domains",
+  cloud_environment: "Cloud environment",
+  service_provider: "Service provider",
+  sync_status: "Sync status",
+  object_id: "Object ID",
+  identity_kind: "Identity kind",
+  origin: "Origin",
+  on_prem_immutable_id: "On-prem immutable ID",
+  on_prem_sid: "On-prem SID",
+  pim_state: "PIM state",
+  external_access: "External access",
+  app_id: "App ID",
+  registration_object_id: "Registration object ID",
+  service_principal_id: "Service principal ID",
+  home_tenant_id: "Home tenant ID",
+  app_sub_type: "App subtype",
+  publisher: "Publisher",
+  owners: "Owners",
+  consent_state: "Consent state",
+  external_tenant_count: "External tenants",
+  credential_status: "Credential status",
+  credential_expires_at: "Credential expiry",
+  redirect_uris: "Redirect URIs",
+  device_id: "Device ID",
+  join_type: "Join type",
+  management_state: "Management state",
+  compliance_state: "Compliance state",
+  owner_display: "Owner",
+  last_sync_at: "Last sync",
+  binding_kind: "Binding kind",
+  target_key: "Binding target",
+  confidence: "Confidence",
+  source_kind: "Source kind",
+  source_ref: "Source reference",
+  ip_address: "IP address",
+  mac_address: "MAC address",
+  valid_from: "Valid from",
+  valid_to: "Valid to",
+  outside_address: "NAT outside address",
+  outside_port: "NAT outside port",
+  inside_address: "NAT inside address",
+  inside_port: "NAT inside port",
+  relation_direction: "Trust direction",
+  relation_role: "Trust endpoint role",
+  stored_direction: "Stored trust direction",
+  trust_type: "Trust type",
+  trust_attributes: "Trust attributes",
+  relation_state: "Relation state",
+  relation_last_seen: "Last confirmed",
+  ad_domain_fqdn: "AD domain",
+  entra_tenant_name: "Entra tenant",
+  entra_tenant_id: "Entra tenant ID",
+  local_identity_count: "Local identities",
+  local_admin_count: "Local administrators",
+  directory_binding_kinds: "Directory binding kinds",
+  forest_name: "Forest name",
+  domain_controller_count: "Domain controllers",
+  domain_controllers: "Domain controllers",
+  adcs_authority_count: "ADCS authorities",
+  trust_count: "Domain trusts",
+  trust_partners: "Trust partners",
+  federation_config_count: "Federation configurations",
+  ad_identity_count: "AD identities",
+  identity_subtype: "Identity subtype",
+  relation_kinds: "Relation kinds",
+  host_fqdn: "Host FQDN",
+  host_hostname: "Hostname",
+  network_scope: "Network scope",
+  service_port: "Service port",
+  service_protocol: "Service protocol",
+  tenant_name: "Shared tenant name",
+  tenant_verified_domain: "Tenant verified domain",
+  tenant_last_sync_at: "Tenant last sync",
+  on_prem_synced: "Synced from AD",
+  external_or_guest: "External / guest identity",
+  permission_grant_count: "Permission grants",
+  linked_hosts: "Linked hosts",
+  linked_host_count: "Linked host count",
+  linked_ad_domains: "Linked AD domains",
+  linked_ad_domain_count: "Linked AD domain count",
+};
+
 function parsePlaneTagInput(raw: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -410,7 +537,11 @@ function syncStatusLabel(value: string): string {
 }
 
 function fieldLabel(key: string): string {
-  return FIELD_LABELS[key] ?? key.replaceAll("_", " ");
+  const zh = FIELD_LABELS[key];
+  const en = FIELD_LABELS_EN[key];
+  if (!zh && !en) return key.replaceAll("_", " ");
+  const fallback = key.replaceAll("_", " ");
+  return planeText(zh ?? en ?? fallback, en ?? fallback);
 }
 
 function isEmptyDisplayValue(value: unknown): boolean {
@@ -1813,11 +1944,13 @@ export function AssetPlanePanel({
                         ) : (
                           <EmptyPlaneState
                             plane={plane}
+                            archivedOnly={archivedOnly}
                             hasActiveSource={hasActiveSource}
                             hasQuery={Boolean(query.trim())}
                             activeFilterCount={activeFilterCount}
                             capabilities={capabilities}
                             onClear={clearFilters}
+                            onShowActive={() => setUrlArchived("")}
                             onInspectCapability={() => setCapabilityDialog(capabilities[0] ?? null)}
                             onManageSources={() => setSourcesManagerOpen(true)}
                           />
@@ -2625,23 +2758,43 @@ function SummaryCard({ card, loading, onClick }: { card: PlaneSummaryCard; loadi
 
 function EmptyPlaneState({
   plane,
+  archivedOnly,
   hasActiveSource,
   hasQuery,
   activeFilterCount,
   capabilities,
   onClear,
+  onShowActive,
   onInspectCapability,
   onManageSources,
 }: {
   plane: AssetPlaneKind;
+  archivedOnly: boolean;
   hasActiveSource: boolean;
   hasQuery: boolean;
   activeFilterCount: number;
   capabilities: AssetPlaneCapability[];
   onClear: () => void;
+  onShowActive: () => void;
   onInspectCapability: () => void;
   onManageSources: () => void;
 }) {
+  if (archivedOnly && !hasQuery && activeFilterCount === 0) {
+    return (
+      <div className="flex h-full min-h-64 flex-col items-center justify-center gap-2 px-6 text-center">
+        <span className="flex size-10 items-center justify-center rounded-xl bg-muted/50 text-muted-foreground">
+          <ArchiveIcon className="size-5" />
+        </span>
+        <p className="font-medium text-sm">{t("No archived assets")}</p>
+        <p className="max-w-sm text-muted-foreground text-xs">
+          {t("Archived assets appear here after you archive them.")}
+        </p>
+        <Button variant="outline" size="sm" className="mt-1" onClick={onShowActive}>
+          {t("Back to active assets")}
+        </Button>
+      </div>
+    );
+  }
   if (!hasActiveSource && !hasQuery && activeFilterCount === 0) {
     return (
       <div className="flex h-full min-h-72 flex-col items-center justify-center gap-3 px-6 text-center">

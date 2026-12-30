@@ -6989,5 +6989,7 @@
   "A pending upgrade is queued. Re-submitting updates its target.": "Une mise à niveau est en attente. La renvoyer met à jour sa cible.",
   "MAC addresses": "Adresses MAC",
   "Workgroup": "Groupe de travail",
-  "Join state": "État d’adhésion"
+  "Join state": "État d’adhésion",
+  "No archived assets": "Aucun actif archivé",
+  "Archived assets appear here after you archive them.": "Les actifs archivés apparaissent ici après leur archivage."
 }

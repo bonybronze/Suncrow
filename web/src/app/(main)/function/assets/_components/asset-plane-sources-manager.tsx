@@ -1333,7 +1333,7 @@ export function AssetPlaneSourcesManager({
                   </summary>
                   <div className="mt-3 space-y-3">
                     <label htmlFor="asset-plane-entra-client-cert" className="block space-y-1.5">
-                      <span>客户端证书（PEM）</span>
+                      <span>{planeText("客户端证书（PEM）", "Client certificate (PEM)")}</span>
                       <Textarea
                         id="asset-plane-entra-client-cert"
                         rows={3}
@@ -1343,7 +1343,7 @@ export function AssetPlaneSourcesManager({
                       />
                     </label>
                     <label htmlFor="asset-plane-entra-client-key" className="block space-y-1.5">
-                      <span>客户端私钥（PEM，RSA）</span>
+                      <span>{planeText("客户端私钥（PEM，RSA）", "Client private key (PEM, RSA)")}</span>
                       <Textarea
                         id="asset-plane-entra-client-key"
                         rows={3}

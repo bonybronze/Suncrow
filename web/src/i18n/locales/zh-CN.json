@@ -6989,5 +6989,7 @@
   "A pending upgrade is queued. Re-submitting updates its target.": "已有待执行的升级，重新提交将更新目标。",
   "MAC addresses": "MAC 地址",
   "Workgroup": "工作组",
-  "Join state": "加域状态"
+  "Join state": "加域状态",
+  "No archived assets": "暂无已归档资产",
+  "Archived assets appear here after you archive them.": "归档资产后会显示在这里。"
 }

@@ -886,6 +886,7 @@ export default function AssetsPage() {
         freshnessParam,
         relationKindParam,
         hasRelationParam,
+        archivedOnly,
       ]),
     [
       companyId,
@@ -898,6 +899,7 @@ export default function AssetsPage() {
       freshnessParam,
       relationKindParam,
       hasRelationParam,
+      archivedOnly,
     ],
   );
   const appliedFilterResetKeyRef = React.useRef(filterResetKey);

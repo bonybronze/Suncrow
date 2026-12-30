@@ -1,5 +1,8 @@
-import { locale } from "@/i18n";
+import { locale, t } from "@/i18n";
 
 export function planeText(zh: string, en: string): string {
-  return locale === "zh-CN" ? zh : en;
+  if (locale === "zh-CN") return zh;
+  // The English text doubles as the dictionary key: locales that already cover
+  // the string get their translation, the rest keep the English fallback.
+  return t(en);
 }

@@ -6989,5 +6989,7 @@
   "A pending upgrade is queued. Re-submitting updates its target.": "Đã có bản nâng cấp đang chờ. Gửi lại sẽ cập nhật mục tiêu.",
   "MAC addresses": "Địa chỉ MAC",
   "Workgroup": "Nhóm làm việc",
-  "Join state": "Trạng thái tham gia"
+  "Join state": "Trạng thái tham gia",
+  "No archived assets": "Không có tài sản nào đã lưu trữ",
+  "Archived assets appear here after you archive them.": "Tài sản đã lưu trữ sẽ xuất hiện ở đây sau khi bạn lưu trữ chúng."
 }
