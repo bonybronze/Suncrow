@@ -475,14 +475,13 @@ func suggestRestoreFindingCaseTx(tx *sql.Tx, findingID int64, c archiveFindingCa
 		relationKind = r.RelationKind
 		break
 	}
-	digest, err := suggestionInputDigestTx(tx, SuggestionActionMerge, "rule", relationKind, c.GroupKind, "", findingID, others, 0)
-	if err != nil {
-		return err
-	}
+	archiveIDs := suggestionAllIDs(findingID, others)
+	groupKind := normalizeSuggestionGroupKind(SuggestionActionMerge, relationKind, c.GroupKind)
+	digest := suggestionSemanticDigest(SuggestionActionMerge, "rule", relationKind, groupKind, "", archiveIDs, 0)
 	var existing int64
-	err = tx.QueryRow(`SELECT id FROM finding_case_suggestions
-WHERE state='pending' AND action='merge' AND finding_id=$1 AND input_digest=$2 AND target_case_id IS NULL
-LIMIT 1`, findingID, digest).Scan(&existing)
+	err := tx.QueryRow(`SELECT id FROM finding_case_suggestions
+WHERE state='pending' AND action='merge' AND input_digest=$1 AND target_case_id IS NULL
+LIMIT 1`, digest).Scan(&existing)
 	if err == nil {
 		return nil
 	}
@@ -492,8 +491,9 @@ LIMIT 1`, findingID, digest).Scan(&existing)
 	rationale := fmt.Sprintf("归档恢复：原问题 #%d 已解散或当前校验不通过，确认后重新归并", c.CaseID)
 	_, err = tx.Exec(`INSERT INTO finding_case_suggestions
 (action, finding_id, other_finding_ids, proposed_group_kind, relation_kind, confidence, rationale, chain, source, input_digest)
-VALUES ('merge',$1,$2,$3,$4,0.5,$5,'[]'::jsonb,'rule',$6)`,
-		findingID, others, c.GroupKind, relationKind, rationale, digest)
+VALUES ('merge',$1,$2,$3,$4,0.5,$5,'[]'::jsonb,'rule',$6)
+ON CONFLICT DO NOTHING`,
+		findingID, others, groupKind, relationKind, rationale, digest)
 	return err
 }
 

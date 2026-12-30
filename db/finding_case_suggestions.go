@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type FindingCaseSuggestion struct {
@@ -35,38 +38,91 @@ type FindingCaseSuggestion struct {
 	CreatedAt         time.Time       `json:"created_at"`
 }
 
-func suggestionInputDigestTx(tx *sql.Tx, action, source, relationKind, proposedGroupKind, proposedSeverity string, findingID int64, others []int64, targetCaseID int64) (string, error) {
+func canonicalSuggestionIDs(ids []int64) []int64 {
+	seen := make(map[int64]bool, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func suggestionAllIDs(findingID int64, others []int64) []int64 {
+	ids := make([]int64, 0, len(others)+1)
+	ids = append(ids, findingID)
+	ids = append(ids, others...)
+	return canonicalSuggestionIDs(ids)
+}
+
+func normalizeSuggestionGroupKind(action, relationKind, proposedGroupKind string) string {
+	if action == SuggestionActionMerge && strings.TrimSpace(proposedGroupKind) == "" {
+		switch relationKind {
+		case CaseRelationSameRootCause:
+			return CaseGroupSameRootCause
+		case CaseRelationComposite:
+			return CaseGroupComposite
+		}
+	}
+	return proposedGroupKind
+}
+
+// suggestionSemanticDigest is the stable identity of a proposal. It hashes
+// only immutable proposal semantics (source, action, relation/group/severity,
+// the canonical finding set and the target case). Finding evidence versions
+// and the target case's mutable version/member_count change as work
+// progresses; including them made every scan re-insert the same pending merge
+// suggestion (or an identical follow-up targeting an updated case).
+func suggestionSemanticDigest(action, source, relationKind, proposedGroupKind, proposedSeverity string, ids []int64, targetCaseID int64) string {
 	h := sha256.New()
 	// Dedup identity includes the proposal semantics, not just the finding
 	// set: an AI row must never shadow a rule row (or vice versa), and a
 	// same-root proposal must not swallow a composite escalation with a
 	// different severity. Same source + same complete proposal still dedups.
-	fmt.Fprintf(h, "a:%s|s:%s|r:%s|g:%s|p:%s|f:%d|o:%v|t:%d\n",
-		action, source, relationKind, proposedGroupKind, proposedSeverity, findingID, others, targetCaseID)
-	ids := append([]int64{findingID}, others...)
-	for _, id := range ids {
-		var fp string
-		var ev, rev int64
-		err := tx.QueryRow(`SELECT COALESCE(fingerprint,''), COALESCE(evidence_version,0), COALESCE(report_evidence_version,0)
-FROM findings WHERE id=$1`, id).Scan(&fp, &ev, &rev)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", fmt.Errorf("%w: finding %d not found", ErrFindingNotFound, id)
-		}
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(h, "m:%d|fp:%s|ev:%d|rev:%d\n", id, fp, ev, rev)
+	fmt.Fprintf(h, "v2|a:%s|s:%s|r:%s|g:%s|p:%s|t:%d|ids:%v\n",
+		action, source, relationKind, proposedGroupKind, proposedSeverity, targetCaseID, canonicalSuggestionIDs(ids))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func suggestionIdentityKey(s *FindingCaseSuggestion) string {
+	target := int64(0)
+	if s.TargetCaseID != nil {
+		target = *s.TargetCaseID
 	}
-	if targetCaseID > 0 {
-		var version int64
-		var memberCount int
-		err := tx.QueryRow(`SELECT COALESCE(version,1), COALESCE(member_count,0) FROM finding_cases WHERE id=$1`, targetCaseID).Scan(&version, &memberCount)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return "", err
-		}
-		fmt.Fprintf(h, "c:%d|v:%d|n:%d\n", targetCaseID, version, memberCount)
+	ids := suggestionAllIDs(s.FindingID, s.OtherFindingIDs)
+	group := normalizeSuggestionGroupKind(s.Action, s.RelationKind, s.ProposedGroupKind)
+	return suggestionSemanticDigest(s.Action, s.Source, s.RelationKind, group, strings.ToLower(strings.TrimSpace(s.ProposedSeverity)), ids, target)
+}
+
+func sameSuggestionProposal(row *FindingCaseSuggestion, action, source, relationKind, proposedGroupKind, proposedSeverity string, ids []int64, targetCaseID int64) bool {
+	if row.Action != action || row.Source != source || row.RelationKind != relationKind {
+		return false
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	if normalizeSuggestionGroupKind(row.Action, row.RelationKind, row.ProposedGroupKind) != proposedGroupKind {
+		return false
+	}
+	if strings.ToLower(strings.TrimSpace(row.ProposedSeverity)) != proposedSeverity {
+		return false
+	}
+	rowTarget := int64(0)
+	if row.TargetCaseID != nil {
+		rowTarget = *row.TargetCaseID
+	}
+	if rowTarget != targetCaseID {
+		return false
+	}
+	return slices.Equal(suggestionAllIDs(row.FindingID, row.OtherFindingIDs), ids)
+}
+
+func isRuleBaseMergeProposal(action, source, relationKind, proposedGroupKind, proposedSeverity string) bool {
+	return action == SuggestionActionMerge && source == "rule" &&
+		relationKind == CaseRelationSameRootCause &&
+		normalizeSuggestionGroupKind(action, relationKind, proposedGroupKind) == CaseGroupSameRootCause &&
+		strings.ToLower(strings.TrimSpace(proposedSeverity)) == ""
 }
 
 func scanFindingCaseSuggestion(row interface{ Scan(...any) error }) (*FindingCaseSuggestion, error) {
@@ -170,6 +226,9 @@ func (d *DB) CreateFindingCaseSuggestion(source, action string, findingID int64,
 		if proposedGroupKind == "" && relationKind == CaseRelationComposite {
 			proposedGroupKind = CaseGroupComposite
 		}
+		if proposedGroupKind == "" && relationKind == CaseRelationSameRootCause {
+			proposedGroupKind = CaseGroupSameRootCause
+		}
 		proposedSeverity = strings.ToLower(strings.TrimSpace(proposedSeverity))
 		if proposedSeverity != "" && !ValidSeverity(proposedSeverity) {
 			return nil, fmt.Errorf("%w: proposed_severity must be critical, high, medium or low", ErrFindingCaseInvalid)
@@ -186,7 +245,7 @@ func (d *DB) CreateFindingCaseSuggestion(source, action string, findingID int64,
 		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	ids := append([]int64{findingID}, otherIDs...)
+	ids := suggestionAllIDs(findingID, otherIDs)
 	if callerTaskID > 0 {
 		outside, err := findingsOutsideTaskScope(tx, callerTaskID, ids)
 		if err != nil {
@@ -234,13 +293,14 @@ func (d *DB) CreateFindingCaseSuggestion(source, action string, findingID int64,
 			}
 		}
 	}
+	var mergeMemberCases map[int64]int64
 	if action == SuggestionActionMerge {
-		memberCases, err := memberCaseIDsTx(tx, ids)
+		mergeMemberCases, err = memberCaseIDsTx(tx, ids)
 		if err != nil {
 			return nil, err
 		}
 		for _, id := range ids {
-			if cid, exists := memberCases[id]; exists && cid != targetCaseID {
+			if cid, exists := mergeMemberCases[id]; exists && cid != targetCaseID {
 				return nil, fmt.Errorf("%w: finding %d already belongs to case %d", ErrFindingCaseConflict, id, cid)
 			}
 		}
@@ -268,10 +328,6 @@ func (d *DB) CreateFindingCaseSuggestion(source, action string, findingID int64,
 				ErrFindingCaseInvalid, proposedSeverity, derived, derived)
 		}
 	}
-	digest, err := suggestionInputDigestTx(tx, action, source, relationKind, proposedGroupKind, proposedSeverity, findingID, otherIDs, targetCaseID)
-	if err != nil {
-		return nil, err
-	}
 	var target any
 	if targetCaseID > 0 {
 		target = targetCaseID
@@ -279,18 +335,87 @@ func (d *DB) CreateFindingCaseSuggestion(source, action string, findingID int64,
 	if otherIDs == nil {
 		otherIDs = []int64{}
 	}
-	// Deduplicate: a pending suggestion is returned as-is, and a previously
-	// rejected/expired one with the same input digest is not re-raised.
-	row := tx.QueryRow(`SELECT `+findingCaseSuggestionCols+` FROM finding_case_suggestions
-WHERE action=$1 AND finding_id=$2 AND input_digest=$3
-  AND target_case_id IS NOT DISTINCT FROM $4
-ORDER BY id DESC LIMIT 1`, action, findingID, digest, target)
-	if existing, err := scanFindingCaseSuggestion(row); err == nil {
-		if existing.State == SuggestionStatePending || existing.State == SuggestionStateRejected || existing.State == SuggestionStateExpired {
+	digest := suggestionSemanticDigest(action, source, relationKind, proposedGroupKind, proposedSeverity, ids, targetCaseID)
+
+	// Deterministic base-rule proposals for the same cluster (findings that
+	// overlap through shared asset references, or standalone findings that all
+	// target the same existing case) are consolidated into one pending row so
+	// confirming the merge once covers the whole cluster.
+	if isRuleBaseMergeProposal(action, source, relationKind, proposedGroupKind, proposedSeverity) {
+		consolidated, err := consolidateRuleBaseSuggestionTx(tx, ids, targetCaseID)
+		if err != nil {
+			return nil, err
+		}
+		if consolidated != nil {
 			if err := tx.Commit(); err != nil {
 				return nil, err
 			}
-			return existing, nil
+			return consolidated, nil
+		}
+	}
+
+	existingRows, err := findCandidateSuggestionsTx(tx, action, source, targetCaseID, ids)
+	if err != nil {
+		return nil, err
+	}
+	var acceptedMatch *FindingCaseSuggestion
+	var closedMatch *FindingCaseSuggestion
+	var duplicatePending []*FindingCaseSuggestion
+	for _, existing := range existingRows {
+		if !sameSuggestionProposal(existing, action, source, relationKind, proposedGroupKind, proposedSeverity, ids, targetCaseID) {
+			continue
+		}
+		switch existing.State {
+		case SuggestionStateAccepted:
+			if acceptedMatch == nil {
+				acceptedMatch = existing
+			}
+		case SuggestionStatePending:
+			if closedMatch == nil {
+				closedMatch = existing
+			}
+			duplicatePending = append(duplicatePending, existing)
+		case SuggestionStateRejected, SuggestionStateExpired:
+			if closedMatch == nil {
+				closedMatch = existing
+			}
+		}
+	}
+	if acceptedMatch != nil {
+		satisfied, _, err := suggestionSatisfiedTx(tx, acceptedMatch)
+		if err != nil {
+			return nil, err
+		}
+		if satisfied {
+			for _, duplicate := range duplicatePending {
+				if err := expireSuggestionTx(tx, duplicate.ID, "system", fmt.Sprintf("superseded by suggestion #%d", acceptedMatch.ID)); err != nil {
+					return nil, err
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			return acceptedMatch, nil
+		}
+	}
+	// A pending suggestion is returned as-is, and a previously
+	// rejected/expired one for the same proposal is not re-raised.
+	if closedMatch != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return closedMatch, nil
+	}
+	if action == SuggestionActionMerge && targetCaseID > 0 {
+		allInTarget := true
+		for _, id := range ids {
+			if mergeMemberCases[id] != targetCaseID {
+				allInTarget = false
+				break
+			}
+		}
+		if allInTarget {
+			return nil, fmt.Errorf("%w: findings are already members of case %d", ErrFindingCaseConflict, targetCaseID)
 		}
 	}
 	var id int64
@@ -299,12 +424,21 @@ ORDER BY id DESC LIMIT 1`, action, findingID, digest, target)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14) RETURNING id`,
 		action, findingID, otherIDs, target, relationKind, confidence, rationale, string(chain), source, model, promptVersion, digest, proposedGroupKind, proposedSeverity).Scan(&id)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			_ = tx.Rollback()
+			row := d.QueryRow(`SELECT `+findingCaseSuggestionCols+` FROM finding_case_suggestions
+WHERE state='pending' AND input_digest=$1 ORDER BY id DESC LIMIT 1`, digest)
+			if existing, scanErr := scanFindingCaseSuggestion(row); scanErr == nil {
+				return existing, nil
+			}
+		}
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	row = d.QueryRow(`SELECT `+findingCaseSuggestionCols+` FROM finding_case_suggestions WHERE id=$1`, id)
+	row := d.QueryRow(`SELECT `+findingCaseSuggestionCols+` FROM finding_case_suggestions WHERE id=$1`, id)
 	return scanFindingCaseSuggestion(row)
 }
 
@@ -317,6 +451,11 @@ func (d *DB) ListFindingCaseSuggestions(state string, limit int) ([]*FindingCase
 		limit = 200
 	}
 	state = strings.ToLower(strings.TrimSpace(state))
+	if state == "" || state == SuggestionStatePending {
+		if _, err := d.cleanupFindingCaseSuggestions(); err != nil {
+			return nil, err
+		}
+	}
 	query := `SELECT ` + findingCaseSuggestionCols + ` FROM finding_case_suggestions`
 	args := []any{}
 	if state != "" {

@@ -172,6 +172,9 @@ func (d *DB) RunFindingCaseRuleSuggestions(limit int) (*FindingCaseRuleRunResult
 	}
 	res := &FindingCaseRuleRunResult{}
 	err = d.withFindingCaseRuleScanLock(func() error {
+		if _, err := d.cleanupFindingCaseSuggestions(); err != nil {
+			return err
+		}
 		var maxIDBefore int64
 		if err := d.QueryRow(`SELECT COALESCE(MAX(id),0) FROM finding_case_suggestions`).Scan(&maxIDBefore); err != nil {
 			return err
