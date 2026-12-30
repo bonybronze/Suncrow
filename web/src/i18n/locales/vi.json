@@ -6986,5 +6986,8 @@
   "Upgrade failed: {error}": "Nâng cấp thất bại: {error}",
   "The node is offline; reconnect it before upgrading.": "Nút đang ngoại tuyến; hãy kết nối lại trước khi nâng cấp.",
   "An upgrade is already running on the node. Wait for the new build to report back.": "Nút đang nâng cấp. Hãy chờ bản dựng mới báo cáo lại.",
-  "A pending upgrade is queued. Re-submitting updates its target.": "Đã có bản nâng cấp đang chờ. Gửi lại sẽ cập nhật mục tiêu."
+  "A pending upgrade is queued. Re-submitting updates its target.": "Đã có bản nâng cấp đang chờ. Gửi lại sẽ cập nhật mục tiêu.",
+  "MAC addresses": "Địa chỉ MAC",
+  "Workgroup": "Nhóm làm việc",
+  "Join state": "Trạng thái tham gia"
 }

@@ -149,7 +149,7 @@ gau --subs --threads <threads> --timeout <t> --retries 1 \
    analytics/CDN 域名写进资产）。
 3. 静态后缀过滤（默认开启）。
 4. 去重后按 `max_urls` 截断，超出部分计入 `Truncated`。
-5. 产出 `service` + URL 资产（与 katana 一致），下游 `katana` / `nuclei` 可直接消费。
+5. 产出 `endpoint` + URL 资产（与 katana / rad 一致，方法未知时记为 `UNKNOWN`），下游 `katana` / `nuclei` 可直接消费。
 
 ### 风险
 
@@ -361,7 +361,7 @@ API：
 | 能力 | 落在哪里 | 具体改动 |
 |---|---|---|
 | 子域接管 | 扫描作业详情 → 「候选」Tab | 候选表增加「分类」徽标 + 顶部筛选（全部 / 漏洞 / 接管 / 敏感信息） |
-| 被动 URL | 资产页 → 「服务」Tab + 作业「观测」Tab | 作为 service 资产进入现有列表，不新建页面 |
+| 被动 URL | 资产页 → 「接口」Tab + 作业「观测」Tab | 作为 endpoint 资产进入现有列表，不新建页面 |
 | 敏感信息 | 扫描作业详情 → 「候选」Tab | 分类筛选 `secret`；数据弹窗只显示掩码与哈希 |
 | 服务指纹 | 资产页 → 「服务」Tab / 资产详情侧栏 | 展示 `product + version`，可选按版本筛选 |
 | 新工作流 | 扫描 → 「工作流」页 | `web-full` / `port-deep` 作为普通内置模板出现 |

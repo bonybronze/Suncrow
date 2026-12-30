@@ -6986,5 +6986,8 @@
   "Upgrade failed: {error}": "Falha na atualização: {error}",
   "The node is offline; reconnect it before upgrading.": "O nó está offline; reconecte-o antes de atualizar.",
   "An upgrade is already running on the node. Wait for the new build to report back.": "Uma atualização já está em execução no nó. Aguarde a nova build reportar.",
-  "A pending upgrade is queued. Re-submitting updates its target.": "Há uma atualização pendente na fila. Reenviar atualiza o destino."
+  "A pending upgrade is queued. Re-submitting updates its target.": "Há uma atualização pendente na fila. Reenviar atualiza o destino.",
+  "MAC addresses": "Endereços MAC",
+  "Workgroup": "Grupo de trabalho",
+  "Join state": "Estado de ingresso"
 }

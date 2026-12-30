@@ -25,6 +25,11 @@ ftp://app.example.com/files
 	if res.Assets[0].URL != "https://app.example.com/admin?x=1" {
 		t.Fatalf("userinfo not stripped: %q", res.Assets[0].URL)
 	}
+	if res.Assets[0].Type != "endpoint" || res.Assets[0].Method != "GET" ||
+		res.Assets[1].Type != "endpoint" || res.Assets[1].Method != "POST" ||
+		res.Assets[2].Type != "endpoint" || res.Assets[2].Method != "UNKNOWN" {
+		t.Fatalf("rad endpoint type/method = %+v", res.Assets)
+	}
 	if !res.URLs()["https://app.example.com/static/app.js"] {
 		t.Fatalf("bare URL line was not parsed: %v", res.URLs())
 	}

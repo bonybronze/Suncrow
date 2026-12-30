@@ -6986,5 +6986,8 @@
   "Upgrade failed: {error}": "Échec de la mise à niveau : {error}",
   "The node is offline; reconnect it before upgrading.": "Le nœud est hors ligne ; reconnectez-le avant de le mettre à niveau.",
   "An upgrade is already running on the node. Wait for the new build to report back.": "Une mise à niveau est déjà en cours sur le nœud. Attendez le retour de la nouvelle build.",
-  "A pending upgrade is queued. Re-submitting updates its target.": "Une mise à niveau est en attente. La renvoyer met à jour sa cible."
+  "A pending upgrade is queued. Re-submitting updates its target.": "Une mise à niveau est en attente. La renvoyer met à jour sa cible.",
+  "MAC addresses": "Adresses MAC",
+  "Workgroup": "Groupe de travail",
+  "Join state": "État d’adhésion"
 }

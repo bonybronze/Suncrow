@@ -67,6 +67,17 @@ func TestNormalizeAndValidateItemSchemas(t *testing.T) {
 			item:    IngestItem{Kind: "host", Identifiers: map[string]any{"ip": "10.0.0.1"}, Evidence: map[string]any{"password": "x"}},
 			wantErr: "sensitive_field",
 		},
+		{
+			name:  "external endpoint accepts http evidence fields",
+			plane: PlaneExternal,
+			item: IngestItem{
+				Kind:        "endpoint",
+				Identifiers: map[string]any{"url": "https://app.example.com/admin", "method": "UNKNOWN"},
+				Fields: map[string]any{
+					"status_code": 403, "content_length": 512, "page_title": "Forbidden",
+				},
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

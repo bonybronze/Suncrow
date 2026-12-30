@@ -81,7 +81,10 @@ func TestNormalizeHTTPMethod(t *testing.T) {
 	if got, err := NormalizeHTTPMethod("m-search"); err != nil || got != "M-SEARCH" {
 		t.Fatalf("custom method = %q, %v", got, err)
 	}
-	for _, input := range []string{"", "N/A", "GET /x", "unknown"} {
+	if got, err := NormalizeHTTPMethod("unknown"); err != nil || got != "UNKNOWN" {
+		t.Fatalf("UNKNOWN sentinel = %q, %v", got, err)
+	}
+	for _, input := range []string{"", "N/A", "GET /x"} {
 		if _, err := NormalizeHTTPMethod(input); err == nil {
 			t.Fatalf("NormalizeHTTPMethod(%q) succeeded, want error", input)
 		}

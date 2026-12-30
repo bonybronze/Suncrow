@@ -6986,5 +6986,8 @@
   "Upgrade failed: {error}": "Yükseltme başarısız: {error}",
   "The node is offline; reconnect it before upgrading.": "Düğüm çevrimdışı; yükseltmeden önce yeniden bağlayın.",
   "An upgrade is already running on the node. Wait for the new build to report back.": "Düğümde bir yükseltme çalışıyor. Yeni derlemenin bildirmesini bekleyin.",
-  "A pending upgrade is queued. Re-submitting updates its target.": "Bekleyen bir yükseltme var. Yeniden göndermek hedefini günceller."
+  "A pending upgrade is queued. Re-submitting updates its target.": "Bekleyen bir yükseltme var. Yeniden göndermek hedefini günceller.",
+  "MAC addresses": "MAC adresleri",
+  "Workgroup": "Çalışma grubu",
+  "Join state": "Katılım durumu"
 }

@@ -69,7 +69,10 @@ var allowedFields = map[string]map[string]bool{
 		"favicon_mmh3": true, "favicon_url": true, "port": true, "ip": true, "domain": true,
 		"proto": true,
 	},
-	"external:endpoint": {"url": true, "method": true, "params": true, "ip": true, "domain": true},
+	"external:endpoint": {
+		"url": true, "method": true, "params": true, "ip": true, "domain": true,
+		"status_code": true, "content_length": true, "page_title": true,
+	},
 
 	"intranet:host": {
 		"hostname": true, "fqdn": true, "ip_addresses": true, "mac_addresses": true,

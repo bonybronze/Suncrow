@@ -1428,11 +1428,14 @@ func (s *AssetStore) linkHostAssets(domain, rootDomain string, taskID int64) {
 
 // UpsertEndpointReq is the input for UpsertEndpoint.
 type UpsertEndpointReq struct {
-	URL    string
-	Method string
-	Params []map[string]any
-	IP     string // optional
-	TaskID int64
+	URL           string
+	Method        string
+	Params        []map[string]any
+	IP            string // optional
+	StatusCode    *int
+	ContentLength *int64
+	PageTitle     string
+	TaskID        int64
 }
 
 // UpsertEndpoint inserts or merges an endpoint asset. Domain, port, root_domain
@@ -1450,6 +1453,13 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 	if err := ValidateAssetIP(req.IP); err != nil {
 		return 0, err
 	}
+	if err := ValidateAssetStatusCode(req.StatusCode); err != nil {
+		return 0, err
+	}
+	if err := ValidateAssetContentLength(req.ContentLength); err != nil {
+		return 0, err
+	}
+	req.PageTitle = SanitizeAssetText(req.PageTitle, 512)
 	req.Params = CapAssetRecords(req.Params, 200)
 	if s.tx == nil {
 		return s.withCompanyScopeMutation(func(scoped *AssetStore) (int64, error) {
@@ -1480,7 +1490,7 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 		return 0, err
 	}
 
-	var domainVal, rootDomainVal, ipVal, csegVal any
+	var domainVal, rootDomainVal, ipVal, csegVal, titleVal any
 	if domain != "" {
 		domainVal = domain
 	}
@@ -1493,16 +1503,21 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 	if cseg != "" {
 		csegVal = cseg
 	}
+	if req.PageTitle != "" {
+		titleVal = req.PageTitle
+	}
 
 	bumpLastSeen := s.bumpsLastSeen(req.TaskID)
+	priority := s.provenancePriority(req.TaskID)
 	var id int64
 	var inserted bool
 	err = s.tx.QueryRow(`
 INSERT INTO assets(
     type, url, method, domain, ip, port, root_domain,
-    params, company_id, company_source, task_ids, c_segment
+    params, status_code, content_length, page_title,
+    company_id, company_source, task_ids, c_segment
 )
-VALUES ('endpoint', $1, $2, $3, $4, $5, $6, $7::jsonb[], $8, 'scope', $9::bigint[], $10::cidr)
+VALUES ('endpoint', $1, $2, $3, $4, $5, $6, $7::jsonb[], $8, $9, $10, $11, 'scope', $12::bigint[], $13::cidr)
 ON CONFLICT (url, method) WHERE type = 'endpoint' DO UPDATE SET
     params     = (
         SELECT ARRAY(
@@ -1511,6 +1526,18 @@ ON CONFLICT (url, method) WHERE type = 'endpoint' DO UPDATE SET
             ORDER BY (elem->>'location'), (elem->>'name'), elem::text DESC
         )
     ),
+    status_code = CASE
+        WHEN $15::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.status_code, assets.status_code)
+        ELSE COALESCE(assets.status_code, EXCLUDED.status_code) END,
+    content_length = CASE
+        WHEN $15::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.content_length, assets.content_length)
+        ELSE COALESCE(assets.content_length, EXCLUDED.content_length) END,
+    page_title = CASE
+        WHEN $15::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF(EXCLUDED.page_title,''), assets.page_title)
+        ELSE COALESCE(NULLIF(assets.page_title,''), EXCLUDED.page_title) END,
     ip         = CASE WHEN EXCLUDED.ip IS NOT NULL THEN EXCLUDED.ip
                       WHEN COALESCE(assets.ip,'') ~ '^198\.1[89]\.' THEN NULL
                       ELSE assets.ip END,
@@ -1525,10 +1552,11 @@ ON CONFLICT (url, method) WHERE type = 'endpoint' DO UPDATE SET
         WHEN EXCLUDED.company_id IS NOT NULL THEN 'scope'
         ELSE assets.company_source
     END,
-    last_seen  = CASE WHEN $11::boolean THEN now() ELSE assets.last_seen END
+    last_seen  = CASE WHEN $14::boolean THEN now() ELSE assets.last_seen END
 RETURNING id, (xmax = 0)`,
 		normURL, method, domainVal, ipVal, nullableInt(port), rootDomainVal,
-		paramsJSON, companyID, taskIDs, csegVal, bumpLastSeen,
+		paramsJSON, req.StatusCode, req.ContentLength, titleVal,
+		companyID, taskIDs, csegVal, bumpLastSeen, priority,
 	).Scan(&id, &inserted)
 	if err != nil {
 		return 0, err

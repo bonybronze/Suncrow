@@ -575,11 +575,16 @@ func TestUpsertEndpoint(t *testing.T) {
 	defer d.Close()
 
 	params1 := []map[string]any{{"location": "query", "name": "id", "value": "1"}}
+	status := 200
+	length := int64(128)
 	id1, err := av2.UpsertEndpoint(UpsertEndpointReq{
-		URL:    "https://api.eptest.com/users?id=1",
-		Method: "GET",
-		Params: params1,
-		TaskID: 1,
+		URL:           "https://api.eptest.com/users?id=1",
+		Method:        "GET",
+		Params:        params1,
+		StatusCode:    &status,
+		ContentLength: &length,
+		PageTitle:     "Users",
+		TaskID:        1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -609,6 +614,16 @@ func TestUpsertEndpoint(t *testing.T) {
 	d.QueryRow(`SELECT cardinality(params) FROM assets WHERE id = $1`, id1).Scan(&paramCnt)
 	if paramCnt != 2 {
 		t.Errorf("params merge: want 2, got %d", paramCnt)
+	}
+	var gotStatus int
+	var gotLength int64
+	var gotTitle string
+	if err := d.QueryRow(`SELECT status_code, content_length, page_title FROM assets WHERE id = $1`, id1).
+		Scan(&gotStatus, &gotLength, &gotTitle); err != nil {
+		t.Fatal(err)
+	}
+	if gotStatus != status || gotLength != length || gotTitle != "Users" {
+		t.Errorf("endpoint http fields = %d/%d/%q", gotStatus, gotLength, gotTitle)
 	}
 }
 

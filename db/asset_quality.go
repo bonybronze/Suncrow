@@ -206,6 +206,12 @@ func NormalizeHTTPMethod(raw string) (string, error) {
 	if raw == "" {
 		return "", fmt.Errorf("method is required")
 	}
+	// UNKNOWN is the explicit endpoint sentinel for crawlers that cannot
+	// report the request method. It is allowed here even though the generic
+	// placeholder sanitizer treats "unknown" as empty metadata.
+	if strings.EqualFold(raw, "UNKNOWN") {
+		return "UNKNOWN", nil
+	}
 	if isPlaceholderAssetValue(raw) {
 		return "", fmt.Errorf("invalid method %q: placeholder value", raw)
 	}

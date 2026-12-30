@@ -200,9 +200,9 @@ DELETE /v1/tasks/{id}
 
 | 格式 | 当前可落库的内容 | 限制 |
 | --- | --- | --- |
-| `nmap-xml` | IP、开放端口、服务资产、每个主机的 fact | 不负责启动 nmap |
+| `nmap-xml` | IP、开放端口、服务资产、主机 OS/MAC/工作组/AD 证据（写入 IP 资产 `extra`）、每个主机的 fact | 不负责启动 nmap |
 | `httpx-jsonl` | HTTP 服务资产、标题、技术栈、fact | 不负责启动 httpx |
-| `ffuf-json` | URL 服务资产、状态码、长度、fact | 不负责启动 ffuf |
+| `ffuf-json` | endpoint 资产（URL + 方法 + 状态码/长度）、fact | 不负责启动 ffuf |
 | `nuclei-jsonl` | 每个结果的 fact；不自动创建 finding | 需要 AI 或人工复核 |
 | BBOT JSONL | 按 `scope_distance` 分流的资产和 fact | 只导入，不调度 BBOT |
 

@@ -1101,7 +1101,7 @@ func (s *Result) addFfuf(raw json.RawMessage) {
 	s.Events++
 	s.hosts[host] = true
 	s.urls[u] = true
-	item := Asset{Type: "service", URL: u}
+	item := Asset{Type: "endpoint", URL: u, Method: "GET"}
 	if r.Status > 0 {
 		item.StatusCode = &r.Status
 	}
@@ -1252,8 +1252,11 @@ func ReadRustscanGreppable(r io.Reader, s *Result) error {
 }
 
 type katanaResult struct {
-	URL   string `json:"url"`
-	Error string `json:"error"`
+	URL     string `json:"url"`
+	Error   string `json:"error"`
+	Request struct {
+		Method string `json:"method"`
+	} `json:"request"`
 }
 
 func (s *Result) addKatana(line []byte) {
@@ -1273,7 +1276,7 @@ func (s *Result) addKatana(line []byte) {
 	s.Events++
 	s.hosts[host] = true
 	s.urls[u] = true
-	s.Assets = append(s.Assets, Asset{Type: "service", URL: u})
+	s.Assets = append(s.Assets, Asset{Type: "endpoint", URL: u, Method: endpointMethod(r.Request.Method)})
 	s.note("urls", u)
 	s.fact("katana: crawled "+u, map[string]any{"url": u})
 }
@@ -1313,7 +1316,7 @@ func ReadRadText(r io.Reader, s *Result) error {
 		s.Events++
 		s.hosts[host] = true
 		s.urls[u] = true
-		s.Assets = append(s.Assets, Asset{Type: "service", URL: u})
+		s.Assets = append(s.Assets, Asset{Type: "endpoint", URL: u, Method: endpointMethod(method)})
 		s.note("urls", u)
 		detail := map[string]any{"url": u}
 		if method != "" {
@@ -1330,6 +1333,19 @@ func httpMethod(raw string) bool {
 		return true
 	}
 	return false
+}
+
+// endpointMethod returns a method token accepted by the asset store. Crawlers
+// that cannot report the request method must not be guessed as GET; they are
+// recorded as UNKNOWN instead.
+var endpointMethodRE = regexp.MustCompile(`^[A-Z][A-Z0-9-]{1,15}$`)
+
+func endpointMethod(raw string) string {
+	method := strings.ToUpper(strings.TrimSpace(raw))
+	if endpointMethodRE.MatchString(method) {
+		return method
+	}
+	return "UNKNOWN"
 }
 
 // ---- passive URLs (gau) ----
@@ -1375,7 +1391,7 @@ func ReadURLsPlain(r io.Reader, s *Result) error {
 		s.Events++
 		s.urls[u] = true
 		s.hosts[host] = true
-		s.Assets = append(s.Assets, Asset{Type: "service", URL: u})
+		s.Assets = append(s.Assets, Asset{Type: "endpoint", URL: u, Method: "UNKNOWN"})
 		s.note("urls", u)
 	}
 	return sc.Err()

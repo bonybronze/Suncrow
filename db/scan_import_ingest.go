@@ -423,6 +423,14 @@ func (r *scanImportRun) materializeExternalChunkTx(tx *sql.Tx, result *assetplan
 					if a.EdgeEvidence != nil {
 						metadata = map[string]any{"edge": a.EdgeEvidence}
 					}
+					if hostMeta := observationHostMetadata(&a); len(hostMeta) > 0 {
+						if metadata == nil {
+							metadata = map[string]any{}
+						}
+						for key, value := range hostMeta {
+							metadata[key] = value
+						}
+					}
 					if err := as.UpdateAssetEnrichment(assetIDVal, AssetEnrichment{
 						WebServer: a.WebServer, CDNName: a.CDNName, JARM: a.JARM,
 						Tags: a.Tags, TLS: a.TLS, ResponseBodyHash: a.ResponseBodyHash,
@@ -581,6 +589,13 @@ func externalIngestItemFromScan(a ingest.Asset) (assetplane.IngestItem, error) {
 		addString(ids, "method", a.Method)
 		addString(ids, "ip", a.IP)
 		addString(ids, "domain", a.Domain)
+		if a.StatusCode != nil {
+			fields["status_code"] = *a.StatusCode
+		}
+		if a.ContentLength != nil {
+			fields["content_length"] = *a.ContentLength
+		}
+		addString(fields, "page_title", a.PageTitle)
 		if len(a.Params) > 0 {
 			params := make([]any, 0, len(a.Params))
 			for _, p := range a.Params {

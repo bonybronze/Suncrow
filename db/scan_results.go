@@ -398,6 +398,14 @@ func applyObservationTx(as *AssetStore, tx *sql.Tx, jobID, runID, obsID, taskID,
 			if payload.EdgeEvidence != nil {
 				metadata = map[string]any{"edge": payload.EdgeEvidence}
 			}
+			if hostMeta := observationHostMetadata(payload.Asset); len(hostMeta) > 0 {
+				if metadata == nil {
+					metadata = map[string]any{}
+				}
+				for key, value := range hostMeta {
+					metadata[key] = value
+				}
+			}
 			screenshotID := payload.ScreenshotArtifactID
 			skipReason := ""
 			if screenshotID > 0 && screenshotIsGenericErrorPage(payload.Asset) {
@@ -679,13 +687,51 @@ func upsertObservationAsset(as *AssetStore, taskID int64, a *ingest.Asset) (int6
 		}
 		return assetID, nil
 	case "endpoint":
-		return as.UpsertEndpoint(UpsertEndpointReq{URL: a.URL, Method: a.Method, Params: a.Params, IP: a.IP, TaskID: taskID})
+		method, err := NormalizeHTTPMethod(a.Method)
+		if err != nil {
+			method = "UNKNOWN"
+		}
+		return as.UpsertEndpoint(UpsertEndpointReq{
+			URL: a.URL, Method: method, Params: a.Params, IP: a.IP,
+			StatusCode: a.StatusCode, ContentLength: a.ContentLength, PageTitle: a.PageTitle,
+			TaskID: taskID,
+		})
 	case "app":
 		return as.UpsertApp(UpsertAppReq{
 			Name: a.AppName, BundleID: a.BundleID, Category: a.Category, Description: a.Description, ICP: a.AppICP, TaskID: taskID,
 		})
 	}
 	return 0, fmt.Errorf("unsupported observation asset type %q", a.Type)
+}
+
+// observationHostMetadata carries host-level evidence that nmap and similar
+// scanners report on the IP asset but the external assets table has no
+// dedicated columns for. It merges into assets.extra so the detail drawer can
+// show it without a schema change.
+func observationHostMetadata(a *ingest.Asset) map[string]any {
+	if a == nil {
+		return nil
+	}
+	meta := map[string]any{}
+	if v := SanitizeAssetText(a.OperatingSystem, 256); v != "" {
+		meta["os"] = v
+	}
+	if macs := SanitizeAssetStringList(a.MACAddresses, 32, 64); len(macs) > 0 {
+		meta["mac_addresses"] = macs
+	}
+	if v := SanitizeAssetText(a.Workgroup, 128); v != "" {
+		meta["workgroup"] = v
+	}
+	if v := SanitizeAssetText(a.ADDomain, 253); v != "" {
+		meta["ad_domain"] = v
+	}
+	if v := SanitizeAssetText(a.JoinState, 32); v != "" {
+		meta["join_state"] = v
+	}
+	if len(meta) == 0 {
+		return nil
+	}
+	return meta
 }
 
 // AssetEnrichment carries scanner-only fields; empty values never erase data.

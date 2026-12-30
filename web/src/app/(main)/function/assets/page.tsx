@@ -4576,6 +4576,11 @@ function assetExtraEntries(asset: Asset): { key: string; label: string; value: s
     fofa_icon_hash: t("Icon hash"),
     fofa_product_category: t("Product category"),
     fofa_link: t("FOFA link"),
+    os: t("Operating system"),
+    mac_addresses: t("MAC addresses"),
+    workgroup: t("Workgroup"),
+    ad_domain: t("AD domain"),
+    join_state: t("Join state"),
   };
   return Object.entries(extra)
     .filter(
@@ -5049,6 +5054,7 @@ function collectionValue(value: unknown): string {
   if (value == null) return "—";
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) return value.map((item) => collectionValue(item)).join(", ");
   try {
     return JSON.stringify(value);
   } catch {

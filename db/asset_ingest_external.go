@@ -703,13 +703,23 @@ func (svc *AssetIngestService) upsertLegacyExternalItemTx(
 			})
 		}
 	case "endpoint":
-		assetID, err = assets.UpsertEndpoint(UpsertEndpointReq{
-			URL:    mapString(ids, "url"),
-			Method: mapString(ids, "method"),
-			Params: paramsFromAny(fields["params"]),
-			IP:     externalItemIP(item),
-			TaskID: taskID,
-		})
+		req := UpsertEndpointReq{
+			URL:       mapString(ids, "url"),
+			Method:    mapString(ids, "method"),
+			Params:    paramsFromAny(fields["params"]),
+			IP:        externalItemIP(item),
+			PageTitle: mapString(fields, "page_title"),
+			TaskID:    taskID,
+		}
+		if v, ok := fields["status_code"]; ok {
+			n := int(intFromAny(v))
+			req.StatusCode = &n
+		}
+		if v, ok := fields["content_length"]; ok {
+			n := intFromAny(v)
+			req.ContentLength = &n
+		}
+		assetID, err = assets.UpsertEndpoint(req)
 	default:
 		return 0, "", assetplane.IngestErrorf("unsupported_kind", "kind is not supported")
 	}

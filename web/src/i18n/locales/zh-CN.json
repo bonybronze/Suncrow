@@ -6986,5 +6986,8 @@
   "Upgrade failed: {error}": "升级失败：{error}",
   "The node is offline; reconnect it before upgrading.": "节点当前离线，请先重新连接再升级。",
   "An upgrade is already running on the node. Wait for the new build to report back.": "节点正在执行升级，请等待新版本回报。",
-  "A pending upgrade is queued. Re-submitting updates its target.": "已有待执行的升级，重新提交将更新目标。"
+  "A pending upgrade is queued. Re-submitting updates its target.": "已有待执行的升级，重新提交将更新目标。",
+  "MAC addresses": "MAC 地址",
+  "Workgroup": "工作组",
+  "Join state": "加域状态"
 }

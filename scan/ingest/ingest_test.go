@@ -83,7 +83,7 @@ not rustscan output
 
 func TestReadKatanaJSONL(t *testing.T) {
 	res, err := Parse("katana-jsonl", strings.NewReader(`
-{"url":"https://user:pass@app.example.com/admin?x=1"}
+{"url":"https://user:pass@app.example.com/admin?x=1","request":{"method":"post"}}
 {"url":"javascript:alert(1)"}
 {"url":""}
 `))
@@ -95,6 +95,9 @@ func TestReadKatanaJSONL(t *testing.T) {
 	}
 	if res.Assets[0].URL != "https://app.example.com/admin?x=1" {
 		t.Fatalf("userinfo not stripped: %q", res.Assets[0].URL)
+	}
+	if res.Assets[0].Type != "endpoint" || res.Assets[0].Method != "POST" {
+		t.Fatalf("katana asset type/method = %+v", res.Assets[0])
 	}
 	if !res.URLs()["https://app.example.com/admin?x=1"] {
 		t.Fatalf("urls = %v", res.URLs())
@@ -301,7 +304,7 @@ func TestReadNmapAndFfuf(t *testing.T) {
 	if res.Events != 1 || len(res.Assets) != 1 || res.Skipped != 1 {
 		t.Fatalf("ffuf events=%d assets=%+v skipped=%d", res.Events, res.Assets, res.Skipped)
 	}
-	if res.Assets[0].URL != "http://example.com/admin" {
+	if res.Assets[0].URL != "http://example.com/admin" || res.Assets[0].Type != "endpoint" || res.Assets[0].Method != "GET" {
 		t.Fatalf("ffuf asset = %+v", res.Assets[0])
 	}
 }
@@ -416,6 +419,26 @@ https://user:pass@api.example.com/v1
 	for _, asset := range res.Assets {
 		if strings.Contains(asset.URL, "user:pass") {
 			t.Fatalf("userinfo kept: %s", asset.URL)
+		}
+		if asset.Type != "endpoint" || asset.Method != "UNKNOWN" {
+			t.Fatalf("urls asset type/method = %+v", asset)
+		}
+	}
+}
+
+func TestEndpointMethodSanitization(t *testing.T) {
+	cases := map[string]string{
+		"":           "UNKNOWN",
+		"get":        "GET",
+		"post":       "POST",
+		"m-search":   "M-SEARCH",
+		"bad method": "UNKNOWN",
+		"X":          "UNKNOWN",
+		"<script>":   "UNKNOWN",
+	}
+	for raw, want := range cases {
+		if got := endpointMethod(raw); got != want {
+			t.Errorf("endpointMethod(%q) = %q, want %q", raw, got, want)
 		}
 	}
 }
