@@ -36,18 +36,20 @@ const (
 // payload is deliberately declarative: it names the reviewed image digest the
 // node may upgrade to, never an arbitrary shell command.
 type NodeCommand struct {
-	ID            int64      `json:"id"`
-	NodeID        int64      `json:"node_id"`
-	Kind          string     `json:"kind"`
-	TargetVersion string     `json:"target_version"`
-	Image         string     `json:"image,omitempty"`
-	ImageDigest   string     `json:"image_digest,omitempty"`
-	Status        string     `json:"status"`
-	RequestedBy   string     `json:"requested_by"`
-	Error         string     `json:"error"`
-	CreatedAt     time.Time  `json:"created_at"`
-	ClaimedAt     *time.Time `json:"claimed_at,omitempty"`
-	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+	ID                int64      `json:"id"`
+	NodeID            int64      `json:"node_id"`
+	Kind              string     `json:"kind"`
+	TargetVersion     string     `json:"target_version"`
+	Image             string     `json:"image,omitempty"`
+	ImageDigest       string     `json:"image_digest,omitempty"`
+	Status            string     `json:"status"`
+	RequestedBy       string     `json:"requested_by"`
+	Error             string     `json:"error"`
+	ClaimedInstanceID string     `json:"claimed_instance_id,omitempty"`
+	ClaimedVersion    string     `json:"claimed_version,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	ClaimedAt         *time.Time `json:"claimed_at,omitempty"`
+	FinishedAt        *time.Time `json:"finished_at,omitempty"`
 }
 
 // NodeHealth is computed from the node's last heartbeat; it is never stored as

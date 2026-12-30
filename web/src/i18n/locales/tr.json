@@ -6980,5 +6980,11 @@
   "Issue summary counts include active issues only.": "Sorun özeti yalnızca etkin sorunları içerir.",
   "Global actions": "Genel işlemler",
   "Applies to all companies, regardless of the current company filter": "Geçerli şirket filtresinden bağımsız olarak tüm şirketlere uygulanır",
-  "Batch {action}: {succeeded} succeeded, {failed} failed. Failed issues stay selected.": "Toplu {action}: {succeeded} başarılı, {failed} başarısız. Başarısız sorunlar seçili kalır."
+  "Batch {action}: {succeeded} succeeded, {failed} failed. Failed issues stay selected.": "Toplu {action}: {succeeded} başarılı, {failed} başarısız. Başarısız sorunlar seçili kalır.",
+  "Automatic upgrade failed: {error}": "Otomatik yükseltme başarısız: {error}",
+  "Automatic upgrade cancelled.": "Otomatik yükseltme iptal edildi.",
+  "Upgrade failed: {error}": "Yükseltme başarısız: {error}",
+  "The node is offline; reconnect it before upgrading.": "Düğüm çevrimdışı; yükseltmeden önce yeniden bağlayın.",
+  "An upgrade is already running on the node. Wait for the new build to report back.": "Düğümde bir yükseltme çalışıyor. Yeni derlemenin bildirmesini bekleyin.",
+  "A pending upgrade is queued. Re-submitting updates its target.": "Bekleyen bir yükseltme var. Yeniden göndermek hedefini günceller."
 }

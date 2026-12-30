@@ -172,6 +172,7 @@ func main() {
 		fallbackControlPlane: cfg.fallbackControlPlane,
 		http:                 &http.Client{Timeout: 30 * time.Second},
 	}
+	client.imageDigest = detectSelfImageDigest()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if cfg.nodeToken == "" {
@@ -344,6 +345,7 @@ type nodeClient struct {
 	providerFetched      time.Time
 	fails                atomic.Int32
 	upgrading            atomic.Bool
+	imageDigest          string
 }
 
 func (c *nodeClient) apiBase() string {
@@ -445,6 +447,10 @@ func (c *nodeClient) run(ctx context.Context, cancel context.CancelFunc) error {
 	if err := c.awaitControlPlane(ctx); err != nil {
 		return fmt.Errorf("initial heartbeat: %w", err)
 	}
+	if err := writeNodeReadyState(c.cfg.stateDir, c.cfg.instanceID, c.cfg.version, c.imageDigest); err != nil {
+		log.Printf("[scan-node] write readiness state: %v", err)
+	}
+	c.consumeUpgradeFailure(ctx, 0)
 	log.Printf("[scan-node] control plane reachable; heartbeat every %s", c.cfg.heartbeatInterval)
 	hbErr := make(chan error, 1)
 	go func() { hbErr <- c.heartbeatLoop(ctx) }()
@@ -557,6 +563,7 @@ func (c *nodeClient) heartbeat(ctx context.Context) error {
 		InstanceID:      c.cfg.instanceID,
 		Status:          scan.NodeStatusOnline,
 		Version:         c.cfg.version,
+		ImageDigest:     c.imageDigest,
 		ControlPlaneURL: c.controlPlaneURL(),
 		Capabilities:    capabilities(c.cfg),
 	}

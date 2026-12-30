@@ -668,7 +668,7 @@ WHERE id=$7`, status, strings.TrimSpace(req.Version), rawJSONOrObject(req.Capabi
 			return nil, err
 		}
 	}
-	if err := finishNodeUpgradeTx(tx, nodeID, req.Version); err != nil {
+	if err := finishNodeUpgradeTx(tx, nodeID, req.Version, req.InstanceID, req.ImageDigest); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

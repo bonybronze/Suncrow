@@ -14,7 +14,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +25,34 @@ import (
 
 var containerIDPattern = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
 var commandDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
+var (
+	upgradeHelperReadinessTimeout = 90 * time.Second
+	upgradeHelperPollInterval     = 500 * time.Millisecond
+	upgradeFailureWatchTimeout    = 6 * time.Minute
+)
+
+const (
+	upgradeResultFile    = "upgrade-result.json"
+	nodeReadyStateFile   = ".suncrow-node-ready"
+	maxUpgradeErrorBytes = 800
+)
+
+type upgradeResult struct {
+	CommandID  int64     `json:"command_id"`
+	Status     string    `json:"status"`
+	Error      string    `json:"error,omitempty"`
+	Container  string    `json:"container,omitempty"`
+	Target     string    `json:"target,omitempty"`
+	FinishedAt time.Time `json:"finished_at"`
+}
+
+type nodeReadyState struct {
+	InstanceID  string    `json:"instance_id"`
+	Version     string    `json:"version"`
+	ImageDigest string    `json:"image_digest,omitempty"`
+	WrittenAt   time.Time `json:"written_at"`
+}
 
 // handleNodeCommand executes an upgrade command once. The node process stays
 // alive until the helper stops its container; that ordering keeps the restart
@@ -41,6 +71,192 @@ func (c *nodeClient) handleNodeCommand(ctx context.Context, command scan.NodeCom
 		return
 	}
 	log.Printf("[scan-node] upgrade %d handed to self-upgrade helper", command.ID)
+	go c.watchUpgradeFailure(ctx, command.ID)
+}
+
+// watchUpgradeFailure notices helper failures that happen before the old
+// container is stopped. A successful upgrade stops this process, so the new
+// process consumes the failure file instead (see consumeUpgradeFailure).
+func (c *nodeClient) watchUpgradeFailure(ctx context.Context, commandID int64) {
+	deadline := time.Now().Add(upgradeFailureWatchTimeout)
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		if c.consumeUpgradeFailure(ctx, commandID) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// consumeUpgradeFailure reports an asynchronous helper failure and clears the
+// marker. expectedCommandID 0 consumes any failure marker left by a rollback.
+func (c *nodeClient) consumeUpgradeFailure(ctx context.Context, expectedCommandID int64) bool {
+	result, err := readUpgradeResult(c.cfg.stateDir)
+	if err != nil {
+		log.Printf("[scan-node] read upgrade result: %v", err)
+		return false
+	}
+	if result == nil {
+		return false
+	}
+	if expectedCommandID > 0 && result.CommandID != expectedCommandID {
+		return false
+	}
+	if result.Status != scan.NodeCommandFailed {
+		clearUpgradeResult(c.cfg.stateDir)
+		return false
+	}
+	if result.CommandID > 0 {
+		c.reportNodeCommand(ctx, result.CommandID, scan.NodeCommandFailed, result.Error)
+	}
+	clearUpgradeResult(c.cfg.stateDir)
+	c.upgrading.Store(false)
+	return true
+}
+
+func upgradeResultPath(dir string) string {
+	return filepath.Join(dir, upgradeResultFile)
+}
+
+func writeUpgradeResult(dir string, result upgradeResult) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".upgrade-result-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, upgradeResultPath(dir))
+}
+
+func readUpgradeResult(dir string) (*upgradeResult, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(upgradeResultPath(dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var result upgradeResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func clearUpgradeResult(dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	_ = os.Remove(upgradeResultPath(dir))
+}
+
+func truncateUpgradeError(message string) string {
+	message = strings.TrimSpace(message)
+	if len(message) <= maxUpgradeErrorBytes {
+		return message
+	}
+	return message[:maxUpgradeErrorBytes]
+}
+
+func nodeReadyStatePath(dir string) string {
+	return filepath.Join(dir, nodeReadyStateFile)
+}
+
+func writeNodeReadyState(dir, instanceID, version, imageDigest string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(nodeReadyState{
+		InstanceID: strings.TrimSpace(instanceID), Version: strings.TrimSpace(version),
+		ImageDigest: strings.TrimSpace(imageDigest), WrittenAt: time.Now().UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".node-ready-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, nodeReadyStatePath(dir))
+}
+
+func readNodeReadyState(dir string) (*nodeReadyState, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(nodeReadyStatePath(dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var state nodeReadyState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil, err
+	}
+	return &state, nil
 }
 
 func (c *nodeClient) reportNodeCommand(ctx context.Context, id int64, status, message string) {
@@ -66,16 +282,9 @@ func (c *nodeClient) startUpgrade(ctx context.Context, command scan.NodeCommand)
 		return errors.New("upgrade command does not contain a pinned image@sha256 digest")
 	}
 	target := image + "@" + digest
-	containerID := envOr("SUNCROW_SCAN_CONTAINER_ID", "")
-	if containerID == "" {
-		hostname, err := os.Hostname()
-		if err != nil {
-			return fmt.Errorf("resolve container id: %w", err)
-		}
-		containerID = strings.TrimSpace(hostname)
-	}
-	if !containerIDPattern.MatchString(containerID) {
-		return fmt.Errorf("cannot prove this process is a Docker container (id %q); set SUNCROW_SCAN_CONTAINER_ID", containerID)
+	containerID, err := selfContainerID()
+	if err != nil {
+		return err
 	}
 	socket := envOr("SUNCROW_SCAN_DOCKER_SOCKET", "/var/run/docker.sock")
 	info, err := os.Stat(socket)
@@ -92,24 +301,91 @@ func (c *nodeClient) startUpgrade(ctx context.Context, command scan.NodeCommand)
 	if out, err := exec.CommandContext(pullCtx, docker, "pull", target).CombinedOutput(); err != nil {
 		return fmt.Errorf("pull %s: %w: %s", target, err, tail(string(out), 400))
 	}
+	stateDir := strings.TrimSpace(c.cfg.stateDir)
+	clearUpgradeResult(stateDir)
 	name := fmt.Sprintf("suncrow-scan-upgrade-%d-%d", command.ID, time.Now().Unix())
 	args := []string{
 		"run", "-d", "--rm", "--name", name,
+		"--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+		"--network", "none",
+		"--label", fmt.Sprintf("suncrow.upgrade.command=%d", command.ID),
+		"--label", fmt.Sprintf("suncrow.upgrade.container=%s", containerID),
 	}
 	if gid != "" {
 		args = append(args, "--group-add", gid)
 	}
+	args = append(args, "-v", socket+":"+socket)
+	if stateDir != "" {
+		args = append(args, "-v", stateDir+":"+stateDir)
+	}
 	args = append(args,
-		"-v", socket+":"+socket,
 		"--entrypoint", "/usr/local/bin/suncrow-scan-node",
 		target,
-		"upgrade-helper", "--container", containerID, "--target", target, "--socket", socket,
+		"upgrade-helper",
+		"--container", containerID,
+		"--target", target,
+		"--target-version", strings.TrimSpace(command.TargetVersion),
+		"--socket", socket,
+		"--command-id", strconv.FormatInt(command.ID, 10),
 	)
+	if stateDir != "" {
+		args = append(args, "--state-dir", stateDir)
+	}
 	out, err := exec.CommandContext(ctx, docker, args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("start upgrade helper: %w: %s", err, tail(string(out), 400))
 	}
 	return nil
+}
+
+func selfContainerID() (string, error) {
+	containerID := envOr("SUNCROW_SCAN_CONTAINER_ID", "")
+	if containerID == "" {
+		hostname, err := os.Hostname()
+		if err != nil {
+			return "", fmt.Errorf("resolve container id: %w", err)
+		}
+		containerID = strings.TrimSpace(hostname)
+	}
+	if !containerIDPattern.MatchString(containerID) {
+		return "", fmt.Errorf("cannot prove this process is a Docker container (id %q); set SUNCROW_SCAN_CONTAINER_ID", containerID)
+	}
+	return containerID, nil
+}
+
+// detectSelfImageDigest reports the pinned reference this container was
+// created with. The control plane uses it to confirm that a same-version
+// upgrade actually replaced the image instead of merely restarting the old one.
+func detectSelfImageDigest() string {
+	containerID, err := selfContainerID()
+	if err != nil {
+		return ""
+	}
+	socket := envOr("SUNCROW_SCAN_DOCKER_SOCKET", "/var/run/docker.sock")
+	if _, err := os.Stat(socket); err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	d := &dockerAPI{client: unixHTTPClient(socket)}
+	info, err := d.inspect(ctx, containerID)
+	if err != nil {
+		return ""
+	}
+	return imageDigestFromReference(info.Config.Image)
+}
+
+func imageDigestFromReference(ref string) string {
+	ref = strings.TrimSpace(ref)
+	at := strings.LastIndex(ref, "@")
+	if at < 0 || at == len(ref)-1 {
+		return ""
+	}
+	digest := strings.ToLower(strings.TrimSpace(ref[at+1:]))
+	if !commandDigestPattern.MatchString(digest) {
+		return ""
+	}
+	return digest
 }
 
 func tail(s string, limit int) string {
@@ -127,50 +403,156 @@ func runUpgradeHelper(args []string) error {
 	fs := flag.NewFlagSet("upgrade-helper", flag.ContinueOnError)
 	containerID := fs.String("container", "", "container id to replace")
 	target := fs.String("target", "", "pinned image reference (repo@sha256:...)")
+	targetVersion := fs.String("target-version", "", "expected node version after replacement")
 	socket := fs.String("socket", "/var/run/docker.sock", "docker socket path")
+	commandID := fs.Int64("command-id", 0, "upgrade command id for failure reporting")
+	stateDir := fs.String("state-dir", "", "persistent node state directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*containerID) == "" || !strings.Contains(*target, "@sha256:") {
 		return errors.New("upgrade-helper requires --container and a pinned --target image")
 	}
+	expectedDigest := imageDigestFromReference(*target)
+	if expectedDigest == "" {
+		return errors.New("upgrade-helper requires a valid sha256 target digest")
+	}
+	writeFailure := func(err error) error {
+		if err == nil {
+			return nil
+		}
+		message := truncateUpgradeError(err.Error())
+		if writeErr := writeUpgradeResult(*stateDir, upgradeResult{
+			CommandID: *commandID, Status: scan.NodeCommandFailed, Error: message,
+			Container: strings.TrimSpace(*containerID), Target: strings.TrimSpace(*target),
+			FinishedAt: time.Now().UTC(),
+		}); writeErr != nil {
+			log.Printf("[upgrade-helper] write failure result: %v", writeErr)
+		}
+		return err
+	}
 	d := &dockerAPI{client: unixHTTPClient(*socket)}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	old, err := d.inspect(ctx, *containerID)
 	if err != nil {
-		return err
+		return writeFailure(fmt.Errorf("inspect old container: %w", err))
 	}
 	originalName := strings.TrimPrefix(old.Name, "/")
 	if originalName == "" {
-		return errors.New("container has no name")
+		return writeFailure(errors.New("container has no name"))
 	}
-	backupName := fmt.Sprintf("%s-pre-upgrade-%d", originalName, time.Now().Unix())
+	backupName := fmt.Sprintf("%s-pre-upgrade-%d", originalName, time.Now().UnixNano())
 	if err := d.rename(ctx, *containerID, backupName); err != nil {
-		return err
+		return writeFailure(fmt.Errorf("rename old container: %w", err))
 	}
-	rollback := func() {
-		_ = d.rename(context.Background(), *containerID, originalName)
+	rollback := func() error {
+		if err := d.rename(context.Background(), *containerID, originalName); err != nil {
+			return err
+		}
+		return d.start(context.Background(), *containerID)
 	}
 	newID, err := d.create(ctx, originalName, *target, old)
 	if err != nil {
-		rollback()
-		return err
+		_ = rollback()
+		return writeFailure(fmt.Errorf("create replacement: %w", err))
+	}
+	// Stop the old process before starting the replacement. Running both at
+	// once would make the control plane see two live instances with the same
+	// node token, flapping the node back to the old build while the upgrade is
+	// still being verified.
+	if err := d.stop(ctx, *containerID); err != nil {
+		_ = d.remove(context.Background(), newID)
+		rbErr := rollback()
+		if rbErr != nil {
+			return writeFailure(fmt.Errorf("stop old container: %w (rollback: %v)", err, rbErr))
+		}
+		return writeFailure(fmt.Errorf("stop old container: %w", err))
+	}
+	if strings.TrimSpace(*stateDir) != "" {
+		_ = os.Remove(nodeReadyStatePath(*stateDir))
 	}
 	if err := d.start(ctx, newID); err != nil {
 		_ = d.remove(context.Background(), newID)
-		rollback()
-		_ = d.start(context.Background(), *containerID)
-		return err
+		rbErr := rollback()
+		if rbErr != nil {
+			return writeFailure(fmt.Errorf("start replacement: %w (rollback: %v)", err, rbErr))
+		}
+		return writeFailure(fmt.Errorf("start replacement: %w", err))
 	}
-	// The replacement is healthy enough to start; stop the old instance before
-	// its heartbeat can supersede the new one.
-	if err := d.stop(ctx, *containerID); err != nil {
-		log.Printf("[upgrade-helper] stop old container: %v", err)
+	ready, readyErr := waitForReplacement(ctx, d, newID, *stateDir, *targetVersion, expectedDigest)
+	if !ready {
+		_ = d.remove(context.Background(), newID)
+		rbErr := rollback()
+		message := "replacement did not become ready"
+		if readyErr != nil {
+			message += ": " + readyErr.Error()
+		}
+		if rbErr != nil {
+			message += "; rollback failed: " + rbErr.Error()
+		}
+		return writeFailure(errors.New(message))
 	}
-	_ = d.remove(context.Background(), *containerID)
+	if err := d.remove(context.Background(), *containerID); err != nil {
+		log.Printf("[upgrade-helper] remove old container: %v", err)
+	}
 	log.Printf("[upgrade-helper] replaced %s with %s", originalName, *target)
 	return nil
+}
+
+func waitForReplacement(ctx context.Context, d *dockerAPI, newID, stateDir, targetVersion, expectedDigest string) (bool, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		stability := time.Now().Add(3 * time.Second)
+		for time.Now().Before(stability) {
+			info, err := d.inspect(ctx, newID)
+			if err != nil {
+				return false, err
+			}
+			if !containerRunning(info) {
+				return false, errors.New("replacement container exited")
+			}
+			time.Sleep(upgradeHelperPollInterval)
+		}
+		return true, nil
+	}
+	deadline := time.Now().Add(upgradeHelperReadinessTimeout)
+	for time.Now().Before(deadline) {
+		info, err := d.inspect(ctx, newID)
+		if err != nil {
+			return false, err
+		}
+		if !containerRunning(info) {
+			return false, fmt.Errorf("replacement container is not running (exit code %d: %s)",
+				info.State.ExitCode, strings.TrimSpace(info.State.Error))
+		}
+		ready, err := readNodeReadyState(stateDir)
+		if err != nil {
+			return false, fmt.Errorf("read readiness state: %w", err)
+		}
+		if ready != nil {
+			if targetVersion != "" &&
+				scan.NormalizeNodeVersion(ready.Version) != scan.NormalizeNodeVersion(targetVersion) {
+				return false, fmt.Errorf("replacement reported version %q, expected %q", ready.Version, targetVersion)
+			}
+			if !strings.EqualFold(strings.TrimSpace(ready.ImageDigest), expectedDigest) {
+				return false, fmt.Errorf("replacement reported image digest %q, expected %q", ready.ImageDigest, expectedDigest)
+			}
+			return true, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(upgradeHelperPollInterval):
+		}
+	}
+	return false, fmt.Errorf("timed out after %s waiting for the replacement heartbeat", upgradeHelperReadinessTimeout)
+}
+
+func containerRunning(info *dockerContainer) bool {
+	if info == nil {
+		return false
+	}
+	return info.State.Running && !info.State.Restarting && info.RestartCount == 0
 }
 
 type dockerAPI struct {
@@ -189,7 +571,15 @@ type dockerContainer struct {
 		User       string            `json:"User"`
 		Labels     map[string]string `json:"Labels"`
 	} `json:"Config"`
-	HostConfig json.RawMessage `json:"HostConfig"`
+	State struct {
+		Running    bool   `json:"Running"`
+		Restarting bool   `json:"Restarting"`
+		OOMKilled  bool   `json:"OOMKilled"`
+		ExitCode   int    `json:"ExitCode"`
+		Error      string `json:"Error"`
+	} `json:"State"`
+	RestartCount int             `json:"RestartCount"`
+	HostConfig   json.RawMessage `json:"HostConfig"`
 }
 
 func unixHTTPClient(socket string) *http.Client {
@@ -251,7 +641,7 @@ func (d *dockerAPI) rename(ctx context.Context, id, name string) error {
 func (d *dockerAPI) create(ctx context.Context, name, image string, old *dockerContainer) (string, error) {
 	body := map[string]any{
 		"Image":      image,
-		"Env":        old.Config.Env,
+		"Env":        sanitizedUpgradeEnv(old.Config.Env),
 		"Cmd":        old.Config.Cmd,
 		"Entrypoint": old.Config.Entrypoint,
 		"WorkingDir": old.Config.WorkingDir,
@@ -271,8 +661,28 @@ func (d *dockerAPI) create(ctx context.Context, name, image string, old *dockerC
 	return out.ID, nil
 }
 
+func sanitizedUpgradeEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key := entry
+		if i := strings.IndexByte(entry, '='); i >= 0 {
+			key = entry[:i]
+		}
+		switch key {
+		case "SUNCROW_SCAN_CONTAINER_ID", "SUNCROW_SCAN_REGISTRATION_TOKEN":
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func (d *dockerAPI) start(ctx context.Context, id string) error {
-	return d.do(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/start", nil, nil)
+	err := d.do(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/start", nil, nil)
+	if err != nil && strings.Contains(err.Error(), "304") {
+		return nil
+	}
+	return err
 }
 
 func (d *dockerAPI) stop(ctx context.Context, id string) error {

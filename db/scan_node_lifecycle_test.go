@@ -62,8 +62,10 @@ func TestScanNodeUpgradeCommandLifecycle(t *testing.T) {
 	if err != nil || len(claimed) != 1 || claimed[0].Status != scan.NodeCommandClaimed {
 		t.Fatalf("claim = %+v err=%v", claimed, err)
 	}
+	replacement := instance + "-v110"
 	if _, err := store.HeartbeatScanNode(node.ID, scan.NodeHeartbeatRequest{
-		InstanceID: instance, Status: scan.NodeStatusOnline, Version: "v1.1.0",
+		InstanceID: replacement, Status: scan.NodeStatusOnline, Version: "v1.1.0",
+		ImageDigest: digest,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +76,93 @@ func TestScanNodeUpgradeCommandLifecycle(t *testing.T) {
 	current, _ = store.GetScanNode(node.ID)
 	if current.DesiredState != scan.NodeDesiredActive {
 		t.Fatalf("desired state after upgrade = %s, want active", current.DesiredState)
+	}
+}
+
+func TestScanNodeUpgradeRequiresReplacementInstanceAndDigest(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	store := d.Scans()
+	suffix := time.Now().UnixNano()
+	token, rt, err := store.CreateRegistrationToken(fmt.Sprintf("verify-%d", suffix), nil, time.Hour, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := fmt.Sprintf("verify-inst-%d", suffix)
+	node, _, err := store.RegisterScanNode(token, scan.NodeRegisterRequest{
+		Name: fmt.Sprintf("verify-%d", suffix), InstanceID: instance, Version: "v1.1.0",
+		Capabilities: json.RawMessage(`{"engines":["subfinder"],"hardware":{"cpu_cores":2}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM scan_nodes WHERE id=$1`, node.ID)
+		_, _ = d.Exec(`DELETE FROM scan_node_registration_tokens WHERE id=$1`, rt.ID)
+	})
+	if _, err := store.HeartbeatScanNode(node.ID, scan.NodeHeartbeatRequest{
+		InstanceID: instance, Status: scan.NodeStatusOnline, Version: "v1.1.0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + fmt.Sprintf("%064d", 5)
+	cmd, created, err := store.QueueScanNodeUpgrade(
+		node.ID, "v1.1.0", "ghcr.io/example/suncrow-scan-engine", digest, "tester")
+	if err != nil || !created {
+		t.Fatalf("queue same-version digest upgrade = %+v created=%v err=%v", cmd, created, err)
+	}
+	// A pending command must not be confirmed by the old process.
+	if _, err := store.HeartbeatScanNode(node.ID, scan.NodeHeartbeatRequest{
+		InstanceID: instance, Status: scan.NodeStatusOnline, Version: "v1.1.0", ImageDigest: digest,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	commands, err := store.ListScanNodeCommands(node.ID, 5)
+	if err != nil || len(commands) != 1 || commands[0].Status != scan.NodeCommandPending {
+		t.Fatalf("pending command after old heartbeat = %+v err=%v", commands, err)
+	}
+	if _, err := store.ClaimScanNodeCommands(node.ID, instance); err != nil {
+		t.Fatal(err)
+	}
+	// The same instance that claimed the command cannot confirm its own
+	// replacement, even when the target version equals the running version.
+	if _, err := store.HeartbeatScanNode(node.ID, scan.NodeHeartbeatRequest{
+		InstanceID: instance, Status: scan.NodeStatusOnline, Version: "v1.1.0", ImageDigest: digest,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	commands, _ = store.ListScanNodeCommands(node.ID, 5)
+	if len(commands) != 1 || commands[0].Status != scan.NodeCommandClaimed {
+		t.Fatalf("same-instance heartbeat confirmed the upgrade: %+v", commands)
+	}
+	// A new container that accidentally restarted the old image must not pass.
+	wrongDigest := "sha256:" + fmt.Sprintf("%064d", 6)
+	intermediate := instance + "-restarted"
+	if _, err := store.HeartbeatScanNode(node.ID, scan.NodeHeartbeatRequest{
+		InstanceID: intermediate, Status: scan.NodeStatusOnline, Version: "v1.1.0", ImageDigest: wrongDigest,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	commands, _ = store.ListScanNodeCommands(node.ID, 5)
+	if len(commands) != 1 || commands[0].Status != scan.NodeCommandClaimed {
+		t.Fatalf("wrong image digest confirmed the upgrade: %+v", commands)
+	}
+	if _, err := store.HeartbeatScanNode(node.ID, scan.NodeHeartbeatRequest{
+		InstanceID: intermediate + "-replacement", Status: scan.NodeStatusOnline, Version: "v1.1.0",
+		ImageDigest: digest,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	commands, _ = store.ListScanNodeCommands(node.ID, 5)
+	if len(commands) != 1 || commands[0].Status != scan.NodeCommandSucceeded {
+		t.Fatalf("matching replacement did not confirm the upgrade: %+v", commands)
+	}
+	current, _ := store.GetScanNode(node.ID)
+	if current.DesiredState != scan.NodeDesiredActive {
+		t.Fatalf("desired state = %s, want active", current.DesiredState)
 	}
 }
 
@@ -254,8 +343,10 @@ func TestAutomaticScanNodeUpgradeWaitsForIdleAndRestores(t *testing.T) {
 	if err != nil || len(claimed) != 1 || claimed[0].Status != scan.NodeCommandClaimed {
 		t.Fatalf("claim auto command = %+v err=%v", claimed, err)
 	}
+	autoReplacement := instance + "-auto-v110"
 	if _, err := store.HeartbeatScanNode(node.ID, scan.NodeHeartbeatRequest{
-		InstanceID: instance, Status: scan.NodeStatusOnline, Version: "v1.1.0",
+		InstanceID: autoReplacement, Status: scan.NodeStatusOnline, Version: "v1.1.0",
+		ImageDigest: digest,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -273,12 +364,13 @@ func TestAutomaticScanNodeUpgradeWaitsForIdleAndRestores(t *testing.T) {
 	if err != nil || !created || cmd == nil {
 		t.Fatalf("a new target version must bypass the old cooldown = %+v created=%v err=%v", cmd, created, err)
 	}
-	claimed, err = store.ClaimScanNodeCommands(node.ID, instance)
+	claimed, err = store.ClaimScanNodeCommands(node.ID, autoReplacement)
 	if err != nil || len(claimed) != 1 || claimed[0].Status != scan.NodeCommandClaimed {
 		t.Fatalf("claim v1.2.0 command = %+v err=%v", claimed, err)
 	}
 	if _, err := store.HeartbeatScanNode(node.ID, scan.NodeHeartbeatRequest{
-		InstanceID: instance, Status: scan.NodeStatusOnline, Version: "v1.2.0",
+		InstanceID: autoReplacement + "-v120", Status: scan.NodeStatusOnline, Version: "v1.2.0",
+		ImageDigest: digest,
 	}); err != nil {
 		t.Fatal(err)
 	}

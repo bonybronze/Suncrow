@@ -5741,6 +5741,8 @@ export interface ScanNodeCommand {
   status: ScanNodeCommandStatus;
   requested_by: string;
   error: string;
+  claimed_instance_id?: string;
+  claimed_version?: string;
   created_at: string;
   claimed_at?: string;
   finished_at?: string;

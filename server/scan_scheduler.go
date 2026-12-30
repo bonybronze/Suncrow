@@ -20,6 +20,8 @@ type ScanScheduleScheduler struct {
 	lastHealth time.Time
 }
 
+const scanNodeUpgradeClaimTimeout = 20 * time.Minute
+
 func newScanScheduleScheduler(s *Server) *ScanScheduleScheduler {
 	return &ScanScheduleScheduler{s: s, tick: 5 * time.Second}
 }
@@ -145,7 +147,7 @@ func (sc *ScanScheduleScheduler) openNodeAlert(ctx context.Context, store *db.Sc
 }
 
 func (sc *ScanScheduleScheduler) expireNodeCommands(ctx context.Context, store *db.ScanStore) {
-	expired, err := store.ExpireScanNodeCommands(10 * time.Minute)
+	expired, err := store.ExpireScanNodeCommands(scanNodeUpgradeClaimTimeout)
 	if err != nil {
 		log.Printf("[scan-scheduler] expire node commands: %v", err)
 		return
@@ -159,7 +161,7 @@ func (sc *ScanScheduleScheduler) expireNodeCommands(ctx context.Context, store *
 		snap := notify.Snapshot{
 			Kind:      notify.EventScanNodeHealth,
 			Headline:  fmt.Sprintf("Scan node upgrade timed out: node #%d", cmd.NodeID),
-			Summary:   "The node did not report the target version within ten minutes. Check its container runtime and the pinned image digest.",
+			Summary:   "The node did not report the target version and image digest within twenty minutes. Check its container runtime and the pinned image digest.",
 			DetailURL: detailURL,
 			NodeID:    cmd.NodeID,
 		}

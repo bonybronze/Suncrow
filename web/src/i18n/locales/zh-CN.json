@@ -6980,5 +6980,11 @@
   "Issue summary counts include active issues only.": "问题汇总仅统计活跃问题。",
   "Global actions": "全局操作",
   "Applies to all companies, regardless of the current company filter": "作用于所有企业，不受当前企业筛选影响",
-  "Batch {action}: {succeeded} succeeded, {failed} failed. Failed issues stay selected.": "批量{action}：成功 {succeeded} 个，失败 {failed} 个。失败的问题保持选中。"
+  "Batch {action}: {succeeded} succeeded, {failed} failed. Failed issues stay selected.": "批量{action}：成功 {succeeded} 个，失败 {failed} 个。失败的问题保持选中。",
+  "Automatic upgrade failed: {error}": "自动升级失败：{error}",
+  "Automatic upgrade cancelled.": "自动升级已取消。",
+  "Upgrade failed: {error}": "升级失败：{error}",
+  "The node is offline; reconnect it before upgrading.": "节点当前离线，请先重新连接再升级。",
+  "An upgrade is already running on the node. Wait for the new build to report back.": "节点正在执行升级，请等待新版本回报。",
+  "A pending upgrade is queued. Re-submitting updates its target.": "已有待执行的升级，重新提交将更新目标。"
 }

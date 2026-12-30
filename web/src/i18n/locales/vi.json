@@ -6980,5 +6980,11 @@
   "Issue summary counts include active issues only.": "Tóm tắt vấn đề chỉ tính các vấn đề đang hoạt động.",
   "Global actions": "Thao tác toàn cục",
   "Applies to all companies, regardless of the current company filter": "Áp dụng cho tất cả công ty, không phụ thuộc bộ lọc công ty hiện tại",
-  "Batch {action}: {succeeded} succeeded, {failed} failed. Failed issues stay selected.": "Hàng loạt {action}: {succeeded} thành công, {failed} thất bại. Các vấn đề thất bại vẫn được chọn."
+  "Batch {action}: {succeeded} succeeded, {failed} failed. Failed issues stay selected.": "Hàng loạt {action}: {succeeded} thành công, {failed} thất bại. Các vấn đề thất bại vẫn được chọn.",
+  "Automatic upgrade failed: {error}": "Tự động nâng cấp thất bại: {error}",
+  "Automatic upgrade cancelled.": "Đã hủy tự động nâng cấp.",
+  "Upgrade failed: {error}": "Nâng cấp thất bại: {error}",
+  "The node is offline; reconnect it before upgrading.": "Nút đang ngoại tuyến; hãy kết nối lại trước khi nâng cấp.",
+  "An upgrade is already running on the node. Wait for the new build to report back.": "Nút đang nâng cấp. Hãy chờ bản dựng mới báo cáo lại.",
+  "A pending upgrade is queued. Re-submitting updates its target.": "Đã có bản nâng cấp đang chờ. Gửi lại sẽ cập nhật mục tiêu."
 }

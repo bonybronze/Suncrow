@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/LCUstiEcho/suncrow/scan"
@@ -21,7 +22,8 @@ var (
 )
 
 const nodeCommandCols = `id, node_id, kind, target_version, image, image_digest,
-       status, requested_by, error, created_at, claimed_at, finished_at`
+       status, requested_by, error, claimed_instance_id, claimed_version,
+       created_at, claimed_at, finished_at`
 
 func loadNodeCommand(sc interface{ Scan(...any) error }) (*scan.NodeCommand, error) {
 	var (
@@ -30,7 +32,8 @@ func loadNodeCommand(sc interface{ Scan(...any) error }) (*scan.NodeCommand, err
 		finishedAt sql.NullTime
 	)
 	if err := sc.Scan(&cmd.ID, &cmd.NodeID, &cmd.Kind, &cmd.TargetVersion, &cmd.Image,
-		&cmd.ImageDigest, &cmd.Status, &cmd.RequestedBy, &cmd.Error, &cmd.CreatedAt,
+		&cmd.ImageDigest, &cmd.Status, &cmd.RequestedBy, &cmd.Error,
+		&cmd.ClaimedInstanceID, &cmd.ClaimedVersion, &cmd.CreatedAt,
 		&claimedAt, &finishedAt); err != nil {
 		return nil, err
 	}
@@ -125,7 +128,8 @@ FOR UPDATE`, nodeID)); err == nil {
 		}
 		if _, err := tx.Exec(`
 UPDATE scan_node_commands
-SET target_version=$1, image=$2, image_digest=$3, requested_by=$4
+SET target_version=$1, image=$2, image_digest=$3, requested_by=$4,
+    claimed_instance_id='', claimed_version=''
 WHERE id=$5`, targetVersion, image, imageDigest, requestedBy, existing.ID); err != nil {
 			return nil, false, err
 		}
@@ -199,7 +203,8 @@ WHERE lease_node_id=$1 AND state IN ('leased','running')`, nodeID).Scan(&active)
 	}
 	cmd, err := loadNodeCommand(tx.QueryRow(`
 UPDATE scan_node_commands
-SET status='claimed', claimed_at=now()
+SET status='claimed', claimed_at=now(), claimed_instance_id=$2,
+    claimed_version=(SELECT version FROM scan_nodes WHERE id=$1)
 WHERE id = (
     SELECT id FROM scan_node_commands
     WHERE node_id=$1 AND kind='upgrade' AND status='pending'
@@ -207,7 +212,7 @@ WHERE id = (
     FOR UPDATE SKIP LOCKED
     LIMIT 1
 )
-RETURNING `+nodeCommandCols, nodeID))
+RETURNING `+nodeCommandCols, nodeID, instanceID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	}
@@ -399,11 +404,11 @@ RETURNING `+nodeCommandCols, age.Seconds())
 
 // finishNodeUpgradeTx confirms an upgrade when the first heartbeat from the
 // replacement process reports the target version.
-func finishNodeUpgradeTx(tx *sql.Tx, nodeID int64, version string) error {
+func finishNodeUpgradeTx(tx *sql.Tx, nodeID int64, version, instanceID, imageDigest string) error {
 	rows, err := tx.Query(`
 SELECT `+nodeCommandCols+`, resume_state
 FROM scan_node_commands
-WHERE node_id=$1 AND kind='upgrade' AND status IN ('pending','claimed')
+WHERE node_id=$1 AND kind='upgrade' AND status='claimed'
 FOR UPDATE`, nodeID)
 	if err != nil {
 		return err
@@ -421,7 +426,8 @@ FOR UPDATE`, nodeID)
 			resume     string
 		)
 		if err := rows.Scan(&cmd.ID, &cmd.NodeID, &cmd.Kind, &cmd.TargetVersion, &cmd.Image,
-			&cmd.ImageDigest, &cmd.Status, &cmd.RequestedBy, &cmd.Error, &cmd.CreatedAt,
+			&cmd.ImageDigest, &cmd.Status, &cmd.RequestedBy, &cmd.Error,
+			&cmd.ClaimedInstanceID, &cmd.ClaimedVersion, &cmd.CreatedAt,
 			&claimedAt, &finishedAt, &resume); err != nil {
 			rows.Close()
 			return err
@@ -433,8 +439,23 @@ FOR UPDATE`, nodeID)
 		return err
 	}
 	rows.Close()
+	reportedDigest := strings.ToLower(strings.TrimSpace(imageDigest))
 	for _, item := range items {
 		if scan.NormalizeNodeVersion(item.cmd.TargetVersion) != scan.NormalizeNodeVersion(version) {
+			continue
+		}
+		if item.cmd.ClaimedInstanceID != "" && item.cmd.ClaimedInstanceID == strings.TrimSpace(instanceID) {
+			continue
+		}
+		if reportedDigest != "" {
+			if !strings.EqualFold(reportedDigest, item.cmd.ImageDigest) {
+				continue
+			}
+		} else if item.cmd.ClaimedVersion == "" ||
+			scan.NormalizeNodeVersion(item.cmd.ClaimedVersion) == scan.NormalizeNodeVersion(item.cmd.TargetVersion) {
+			// Older nodes do not report their image digest. Only accept their
+			// heartbeat when the target is a genuinely different build; a
+			// same-version digest re-pin cannot be verified this way.
 			continue
 		}
 		if _, err := tx.Exec(`

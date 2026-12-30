@@ -1394,17 +1394,30 @@ function NodeCard({
         )}
 
         {node.last_command && node.last_command.status !== "succeeded" && (
-          <div className="flex items-center gap-1.5 rounded-md border bg-muted/20 px-2 py-1.5 text-[10px] text-muted-foreground">
+          <div
+            className={cn(
+              "flex items-center gap-1.5 rounded-md border bg-muted/20 px-2 py-1.5 text-[10px] text-muted-foreground",
+              node.last_command.status === "failed" && "border-destructive/30 bg-destructive/5 text-destructive",
+            )}
+          >
             <ArrowUpCircleIcon className="size-3 shrink-0" />
-            <span className="truncate">
+            <span className="truncate" title={node.last_command.error || undefined}>
               {automaticCommand
                 ? node.last_command.status === "claimed"
                   ? t("Automatic upgrade in progress; node is in maintenance.")
-                  : t("Automatic upgrade queued; waiting for the next heartbeat.")
-                : t("Upgrade {status} → {version}", {
-                    status: node.last_command.status,
-                    version: node.last_command.target_version,
-                  })}
+                  : node.last_command.status === "failed"
+                    ? t("Automatic upgrade failed: {error}", {
+                        error: node.last_command.error || t("unknown error"),
+                      })
+                    : node.last_command.status === "cancelled"
+                      ? t("Automatic upgrade cancelled.")
+                      : t("Automatic upgrade queued; waiting for the next heartbeat.")
+                : node.last_command.status === "failed" && node.last_command.error
+                  ? t("Upgrade failed: {error}", { error: node.last_command.error })
+                  : t("Upgrade {status} → {version}", {
+                      status: node.last_command.status,
+                      version: node.last_command.target_version,
+                    })}
             </span>
           </div>
         )}
@@ -1477,7 +1490,7 @@ function NodeCard({
                 </TooltipTrigger>
                 <TooltipContent>
                   {offline
-                    ? t("The node is offline; the upgrade runs after it reconnects.")
+                    ? t("The node is offline; reconnect it before upgrading.")
                     : drift
                       ? t("Manually upgrade to {version}", { version: health?.expected_version ?? "" })
                       : t("Manual upgrade")}
@@ -2135,9 +2148,9 @@ function UpgradeNodeDialog({
             <div className="flex items-start gap-2 rounded-lg border border-sky-500/25 bg-sky-500/[0.06] p-2.5 text-[11px]">
               <ClockIcon className="mt-0.5 size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
               <span>
-                {t("An upgrade is already {status}. Re-submitting updates the pending target.", {
-                  status: node?.last_command?.status ?? "",
-                })}
+                {node?.last_command?.status === "claimed"
+                  ? t("An upgrade is already running on the node. Wait for the new build to report back.")
+                  : t("A pending upgrade is queued. Re-submitting updates its target.")}
               </span>
             </div>
           )}
@@ -2162,7 +2175,13 @@ function UpgradeNodeDialog({
             </Button>
             <Button
               size="sm"
-              disabled={busy || node?.kind === "local" || !image.trim() || !digest.trim()}
+              disabled={
+                busy ||
+                node?.kind === "local" ||
+                node?.last_command?.status === "claimed" ||
+                !image.trim() ||
+                !digest.trim()
+              }
               onClick={() => void submit()}
             >
               <ArrowUpCircleIcon className="size-4" />

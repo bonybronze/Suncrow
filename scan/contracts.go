@@ -1356,6 +1356,7 @@ type NodeHeartbeatRequest struct {
 	InstanceID      string          `json:"instance_id"`
 	Status          string          `json:"status"`
 	Version         string          `json:"version"`
+	ImageDigest     string          `json:"image_digest,omitempty"`
 	ControlPlaneURL string          `json:"control_plane_url,omitempty"`
 	Capabilities    json.RawMessage `json:"capabilities"`
 	LastError       string          `json:"last_error,omitempty"`

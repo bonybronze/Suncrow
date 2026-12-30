@@ -6980,5 +6980,11 @@
   "Issue summary counts include active issues only.": "O resumo de problemas conta apenas problemas ativos.",
   "Global actions": "Ações globais",
   "Applies to all companies, regardless of the current company filter": "Aplica-se a todas as empresas, independentemente do filtro de empresa atual",
-  "Batch {action}: {succeeded} succeeded, {failed} failed. Failed issues stay selected.": "Lote {action}: {succeeded} concluídos, {failed} falharam. Os problemas com falha permanecem selecionados."
+  "Batch {action}: {succeeded} succeeded, {failed} failed. Failed issues stay selected.": "Lote {action}: {succeeded} concluídos, {failed} falharam. Os problemas com falha permanecem selecionados.",
+  "Automatic upgrade failed: {error}": "Falha na atualização automática: {error}",
+  "Automatic upgrade cancelled.": "Atualização automática cancelada.",
+  "Upgrade failed: {error}": "Falha na atualização: {error}",
+  "The node is offline; reconnect it before upgrading.": "O nó está offline; reconecte-o antes de atualizar.",
+  "An upgrade is already running on the node. Wait for the new build to report back.": "Uma atualização já está em execução no nó. Aguarde a nova build reportar.",
+  "A pending upgrade is queued. Re-submitting updates its target.": "Há uma atualização pendente na fila. Reenviar atualiza o destino."
 }
