@@ -1,10 +1,10 @@
 {
   "Automatic maintenance": "Otomatik bakım",
-  "Built-in maintenance workflows run on their own schedule and only process assets that still need work.": "Yerleşik bakım iş akışları kendi zamanlamalarıyla çalışır ve yalnızca hâlâ veriye ihtiyaç duyan varlıkları işler.",
+  "Global maintenance workflows create independent jobs per company and only process assets inside that company's approved scope that still need work.": "Genel bakım iş akışları her şirket için bağımsız işler oluşturur ve yalnızca o şirketin onaylanmış kapsamındaki hâlâ veriye ihtiyaç duyan varlıkları işler.",
   "Automatic screenshots": "Otomatik ekran görüntüleri",
   "Asset refresh": "Varlık yenileme",
   "Capture missing HTTP screenshots for library assets, grouped by company.": "Varlık kitaplığındaki eksik HTTP ekran görüntülerini şirkete göre gruplayarak yakalar.",
-  "Refresh HTTP status, title, web server and favicon for library assets.": "Varlık kitaplığındaki HTTP varlıklarının durum kodunu, başlığını, web sunucusunu ve favicon'unu yeniler.",
+  "Refresh HTTP status, title, web server and favicon for library assets, grouped by company.": "Varlık kitaplığındaki HTTP varlıklarının durum kodunu, başlığını, web sunucusunu ve favicon'unu şirkete göre gruplayarak yeniler.",
   "Every 5 minutes": "Her 5 dakikada bir",
   "Every 15 minutes": "Her 15 dakikada bir",
   "Every 30 minutes": "Her 30 dakikada bir",

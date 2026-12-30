@@ -105,7 +105,12 @@ func scanJobWhere(filter scan.JobFilter) (string, []any) {
 		add("j.status", filter.Status)
 	}
 	if filter.Origin != "" {
-		add("j.origin", filter.Origin)
+		if filter.Origin == scan.OriginAutomatic {
+			args = append(args, scan.CreatorScreenshotCollector, scan.CreatorAssetProbeCollector)
+			where += fmt.Sprintf(" AND j.created_by IN ($%d,$%d)", len(args)-1, len(args))
+		} else {
+			add("j.origin", filter.Origin)
+		}
 	}
 	if filter.TargetSource != "" {
 		add("j.target_source", filter.TargetSource)

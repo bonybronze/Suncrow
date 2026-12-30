@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/LCUstiEcho/suncrow/db"
 	"github.com/LCUstiEcho/suncrow/scan"
@@ -113,4 +114,17 @@ func maintenanceJobPlacement(policy scan.MaintenanceSchedule) scanJobPlacement {
 		PinnedNodeID:        policy.PinnedNodeID,
 		AllowRemoteOverflow: policy.AllowRemoteOverflow,
 	}
+}
+
+// scanJobDisplayName truncates on a rune boundary because CreateScanJob
+// enforces its 200-byte limit with len(), not a rune count.
+func scanJobDisplayName(name string, maxBytes int) string {
+	if len(name) <= maxBytes {
+		return name
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return name[:cut]
 }

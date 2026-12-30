@@ -56,15 +56,17 @@ func (s *ScanStore) ClaimProbeCandidates(limit int, retryAfter time.Duration) ([
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	rows, err := tx.Query(`
+	query := `
 WITH candidates AS (
     SELECT a.id
     FROM assets a
-    JOIN companies c ON c.id=a.company_id
+    JOIN companies c ON c.id=a.company_id` + maintenanceURLHostJoin + `
     WHERE a.type IN ('app','service','endpoint')
       AND COALESCE(a.url,'') ~* '^https?://'
       AND a.company_id IS NOT NULL
       AND a.quality = 'ok'
+      AND url_host.host <> ''` + maintenanceApprovedScopeFilter + `
+` + maintenanceValidHostFilter + `
       AND (
           (a.status_code IS NULL AND cardinality(COALESCE(a.task_ids,'{}')) = 0)
           OR (
@@ -103,7 +105,8 @@ SELECT a.id, a.company_id, c.name, a.url
 FROM assets a
 JOIN companies c ON c.id=a.company_id
 JOIN claimed ON claimed.id=a.id
-ORDER BY a.company_id, a.id`, limit, int(retryAfter/time.Second))
+ORDER BY a.company_id, a.id`
+	rows, err := tx.Query(query, limit, int(retryAfter/time.Second))
 	if err != nil {
 		return nil, err
 	}

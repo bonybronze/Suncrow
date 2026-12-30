@@ -413,7 +413,7 @@ export default function ScanSchedulesPage() {
               <h2 className="font-medium text-sm">{t("Automatic maintenance")}</h2>
               <p className="mt-0.5 text-muted-foreground text-xs">
                 {t(
-                  "Built-in maintenance workflows run on their own schedule and only process assets that still need work.",
+                  "Global maintenance workflows create independent jobs per company and only process assets inside that company's approved scope that still need work.",
                 )}
               </p>
             </div>
@@ -425,7 +425,7 @@ export default function ScanSchedulesPage() {
               const description =
                 item.key === "auto-screenshot"
                   ? t("Capture missing HTTP screenshots for library assets, grouped by company.")
-                  : t("Refresh HTTP status, title, web server and favicon for library assets.");
+                  : t("Refresh HTTP status, title, web server and favicon for library assets, grouped by company.");
               const busy = maintenanceBusy === item.key;
               return (
                 <div
@@ -795,7 +795,7 @@ function MaintenanceDialog({
           </DialogTitle>
           <DialogDescription>
             {t(
-              "Built-in maintenance workflows run on their own schedule and only process assets that still need work.",
+              "Global maintenance workflows create independent jobs per company and only process assets inside that company's approved scope that still need work.",
             )}
           </DialogDescription>
         </DialogHeader>

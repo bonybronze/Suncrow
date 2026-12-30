@@ -60,6 +60,7 @@ import {
   ScanSourceBadge,
   ScanStatusBadge,
   ScanTime,
+  scanJobOriginLabel,
   scanTargets,
 } from "../../_components/scan-shared";
 
@@ -377,6 +378,9 @@ export default function ScanJobDetailPage() {
             <span className="font-mono text-muted-foreground text-sm">#{job.id}</span>
             <ScanStatusBadge status={job.status} />
             <ScanSourceBadge source={job.target_source} />
+            <Badge variant="outline" className="text-[10px] text-muted-foreground">
+              {t(scanJobOriginLabel(job))}
+            </Badge>
             <ScanAssetPlaneBadge
               plane={job.asset_plane}
               networkScopeId={job.network_scope_id}

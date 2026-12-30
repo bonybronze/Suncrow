@@ -276,14 +276,17 @@ func (s *ScanStore) ClaimScreenshotCandidates(limit int, retryAfter time.Duratio
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	rows, err := tx.Query(`
+	query := `
 WITH candidates AS (
     SELECT a.id
     FROM assets a
-    JOIN companies c ON c.id=a.company_id
+    JOIN companies c ON c.id=a.company_id` + maintenanceURLHostJoin + `
     WHERE a.type='service'
       AND a.url IS NOT NULL AND a.url <> ''
+      AND a.url ~* '^https?://'
       AND a.company_id IS NOT NULL
+      AND url_host.host <> ''` + maintenanceApprovedScopeFilter + `
+` + maintenanceValidHostFilter + `
       AND (
           a.screenshot_artifact_id IS NULL
           OR NOT EXISTS (
@@ -332,7 +335,8 @@ SELECT a.id, a.company_id, c.name, a.url
 FROM assets a
 JOIN companies c ON c.id=a.company_id
 JOIN claimed ON claimed.id=a.id
-ORDER BY a.company_id, a.id`, limit, int(retryAfter/time.Second))
+ORDER BY a.company_id, a.id`
+	rows, err := tx.Query(query, limit, int(retryAfter/time.Second))
 	if err != nil {
 		return nil, err
 	}

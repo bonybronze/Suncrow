@@ -63,6 +63,7 @@ import {
   ScanSourceBadge,
   ScanStatusBadge,
   ScanTime,
+  scanJobOriginLabel,
   scanTargets,
   scopeFromLines,
 } from "../_components/scan-shared";
@@ -316,6 +317,7 @@ export default function ScanJobsPage() {
             <SelectItem value="all">{t("All origins")}</SelectItem>
             <SelectItem value="manual">{t("Manual")}</SelectItem>
             <SelectItem value="schedule">{t("Scheduled")}</SelectItem>
+            <SelectItem value="automatic">{t("Automatic")}</SelectItem>
           </SelectContent>
         </Select>
         <span className="text-muted-foreground text-xs">{t("{count} jobs", { count: jobs.length })}</span>
@@ -665,7 +667,7 @@ function JobRow({
         <ScanStatusBadge status={job.status} />
         <div className="mt-1">
           <Badge variant="outline" className="text-[10px] text-muted-foreground">
-            {job.origin === "schedule" ? t("Scheduled") : t("Manual")}
+            {t(scanJobOriginLabel(job))}
           </Badge>
         </div>
       </TableCell>

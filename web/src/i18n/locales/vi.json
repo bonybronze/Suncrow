@@ -1,10 +1,10 @@
 {
   "Automatic maintenance": "Bảo trì tự động",
-  "Built-in maintenance workflows run on their own schedule and only process assets that still need work.": "Các quy trình bảo trì tích hợp chạy theo lịch riêng và chỉ xử lý những tài sản vẫn còn thiếu dữ liệu.",
+  "Global maintenance workflows create independent jobs per company and only process assets inside that company's approved scope that still need work.": "Các quy trình bảo trì toàn cục tạo công việc riêng cho từng doanh nghiệp và chỉ xử lý tài sản còn thiếu dữ liệu nằm trong phạm vi đã được phê duyệt của doanh nghiệp đó.",
   "Automatic screenshots": "Chụp ảnh tự động",
   "Asset refresh": "Làm mới tài sản",
   "Capture missing HTTP screenshots for library assets, grouped by company.": "Chụp bổ sung ảnh cho tài sản HTTP còn thiếu trong thư viện, nhóm theo doanh nghiệp.",
-  "Refresh HTTP status, title, web server and favicon for library assets.": "Làm mới mã trạng thái HTTP, tiêu đề, web server và favicon cho tài sản HTTP trong thư viện.",
+  "Refresh HTTP status, title, web server and favicon for library assets, grouped by company.": "Làm mới mã trạng thái HTTP, tiêu đề, web server và favicon cho tài sản HTTP trong thư viện, nhóm theo doanh nghiệp.",
   "Every 5 minutes": "Mỗi 5 phút",
   "Every 15 minutes": "Mỗi 15 phút",
   "Every 30 minutes": "Mỗi 30 phút",

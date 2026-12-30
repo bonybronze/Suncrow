@@ -11,12 +11,12 @@ import (
 
 	"github.com/LCUstiEcho/suncrow/db"
 	"github.com/LCUstiEcho/suncrow/scan"
+	"github.com/LCUstiEcho/suncrow/scan/ingest"
 )
 
 const (
-	assetProbeCollectorBatch     = 200
-	assetProbeCollectorRetry     = 6 * time.Hour
-	assetProbeCollectorCreatedBy = "asset-probe-collector"
+	assetProbeCollectorBatch = 200
+	assetProbeCollectorRetry = 6 * time.Hour
 )
 
 // collectAssetProbes runs one asset-refresh pass. It is driven by the built-in
@@ -47,6 +47,7 @@ func (s *Server) collectAssetProbes(placement scanJobPlacement) (int, string, er
 	}
 	jobs := 0
 	queuedAssets := 0
+	invalidAssets := 0
 	failures := 0
 	var firstErr error
 	for start := 0; start < len(candidates); {
@@ -57,6 +58,12 @@ func (s *Server) collectAssetProbes(placement scanJobPlacement) (int, string, er
 		seen := map[string]bool{}
 		for end < len(candidates) && candidates[end].CompanyID == companyID {
 			item := candidates[end]
+			if _, host := ingest.URL(item.URL); host == "" {
+				log.Printf("[asset-probe] skip invalid url asset=%d company=%d", item.AssetID, companyID)
+				invalidAssets++
+				end++
+				continue
+			}
 			if !seen[item.URL] {
 				seen[item.URL] = true
 				urls = append(urls, item.URL)
@@ -82,6 +89,9 @@ func (s *Server) collectAssetProbes(placement scanJobPlacement) (int, string, er
 		start = end
 	}
 	message := fmt.Sprintf("queued %d job(s) for %d asset(s)", jobs, queuedAssets)
+	if invalidAssets > 0 {
+		message += fmt.Sprintf("; skipped %d invalid url asset(s)", invalidAssets)
+	}
 	if failures > 0 {
 		message += fmt.Sprintf("; %d batch(es) failed: %v", failures, firstErr)
 	}
@@ -113,7 +123,7 @@ func (s *Server) startAssetProbeJob(store *db.ScanStore, profileID, companyID in
 		NodePlacement:       placement.NodePlacement,
 		PinnedNodeID:        placement.PinnedNodeID,
 		AllowRemoteOverflow: placement.AllowRemoteOverflow,
-		CreatedBy:           assetProbeCollectorCreatedBy,
+		CreatedBy:           scan.CreatorAssetProbeCollector,
 	})
 	if err != nil {
 		return fmt.Errorf("create job: %w", err)
@@ -134,9 +144,5 @@ func assetProbeJobName(company string, count int) string {
 		company = "company"
 	}
 	name := company + " · asset refresh (" + strconv.Itoa(count) + ")"
-	runes := []rune(name)
-	if len(runes) > 180 {
-		name = string(runes[:180])
-	}
-	return name
+	return scanJobDisplayName(name, 200)
 }

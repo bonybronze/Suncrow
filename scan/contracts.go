@@ -75,6 +75,13 @@ const (
 const (
 	OriginManual   = "manual"
 	OriginSchedule = "schedule"
+	// OriginAutomatic is a read-only filter value for jobs created by the
+	// built-in asset maintenance workflows. Persisted scan_jobs.origin remains
+	// manual because these jobs are not tied to a scan_schedules row.
+	OriginAutomatic = "automatic"
+
+	CreatorScreenshotCollector = "screenshot-collector"
+	CreatorAssetProbeCollector = "asset-probe-collector"
 )
 
 const (
@@ -686,7 +693,7 @@ func ValidWorkItemStatus(v string) bool {
 }
 
 func ValidOrigin(v string) bool {
-	return v == OriginManual || v == OriginSchedule
+	return v == OriginManual || v == OriginSchedule || v == OriginAutomatic
 }
 
 func ValidTargetSource(v string) bool {

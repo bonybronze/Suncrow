@@ -1,10 +1,10 @@
 {
   "Automatic maintenance": "自动维护",
-  "Built-in maintenance workflows run on their own schedule and only process assets that still need work.": "内置维护工作流按自己的调度运行，只处理仍缺少数据的资产。",
+  "Global maintenance workflows create independent jobs per company and only process assets inside that company's approved scope that still need work.": "全局维护工作流会按企业拆分独立作业，只处理该企业已审批范围内仍缺少数据的资产。",
   "Automatic screenshots": "自动截图",
   "Asset refresh": "资产刷新",
   "Capture missing HTTP screenshots for library assets, grouped by company.": "为资产库中缺少截图的 HTTP 资产补全截图，按企业分组执行。",
-  "Refresh HTTP status, title, web server and favicon for library assets.": "刷新资产库 HTTP 资产的状态码、标题、Web 服务器与 favicon。",
+  "Refresh HTTP status, title, web server and favicon for library assets, grouped by company.": "刷新资产库 HTTP 资产的状态码、标题、Web 服务器与 favicon，按企业分组执行。",
   "Every 5 minutes": "每 5 分钟",
   "Every 15 minutes": "每 15 分钟",
   "Every 30 minutes": "每 30 分钟",

@@ -104,6 +104,13 @@ export function ScanSourceBadge({ source }: { source: ScanTargetSource }) {
   );
 }
 
+export function scanJobOriginLabel(job: { origin?: string | null; created_by?: string | null }) {
+  if (job.created_by === "screenshot-collector" || job.created_by === "asset-probe-collector") {
+    return "Automatic";
+  }
+  return job.origin === "schedule" ? "Scheduled" : "Manual";
+}
+
 export function ScanAssetPlaneBadge({
   plane,
   networkScopeId,
