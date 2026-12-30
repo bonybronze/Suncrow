@@ -133,6 +133,7 @@ import type {
   FindingCaseReportVersion,
   FindingCaseReview,
   FindingCaseSuggestion,
+  FindingCaseSuggestionList,
   FindingDeepenResponse,
   FindingGroupsPage,
   FindingQuery,
@@ -2446,10 +2447,14 @@ export const api = {
       `/exploration/finding-cases/${encodeURIComponent(caseId)}/report/versions/${version}/restore`,
       {},
     ),
-  listFindingCaseSuggestions: (state = "pending") =>
-    get<{ items?: FindingCaseSuggestion[] } | FindingCaseSuggestion[]>(
-      `/exploration/finding-cases/suggestions?state=${encodeURIComponent(state)}`,
-    ),
+  listFindingCaseSuggestions: (params: string | { state?: string; limit?: number; offset?: number } = "pending") => {
+    const options = typeof params === "string" ? { state: params } : params;
+    const qs = new URLSearchParams();
+    qs.set("state", options.state ?? "pending");
+    if (options.limit !== undefined) qs.set("limit", String(options.limit));
+    if (options.offset !== undefined) qs.set("offset", String(options.offset));
+    return get<FindingCaseSuggestionList>(`/exploration/finding-cases/suggestions?${qs.toString()}`);
+  },
   acceptFindingCaseSuggestion: (id: number, reason = "") =>
     post<FindingCaseSuggestion>(`/exploration/finding-cases/suggestions/${id}/accept`, { reason }),
   rejectFindingCaseSuggestion: (id: number, reason = "") =>

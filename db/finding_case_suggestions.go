@@ -444,39 +444,58 @@ WHERE state='pending' AND input_digest=$1 ORDER BY id DESC LIMIT 1`, digest)
 
 // ListFindingCaseSuggestions returns suggestions filtered by state ("" = any).
 func (d *DB) ListFindingCaseSuggestions(state string, limit int) ([]*FindingCaseSuggestion, error) {
+	items, _, err := d.ListFindingCaseSuggestionsPage(state, limit, 0)
+	return items, err
+}
+
+// ListFindingCaseSuggestionsPage returns one page of suggestions plus the total
+// number matching the state filter. The newest suggestions come first.
+func (d *DB) ListFindingCaseSuggestionsPage(state string, limit, offset int) ([]*FindingCaseSuggestion, int, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 200 {
 		limit = 200
 	}
+	if offset < 0 {
+		offset = 0
+	}
 	state = strings.ToLower(strings.TrimSpace(state))
 	if state == "" || state == SuggestionStatePending {
 		if _, err := d.cleanupFindingCaseSuggestions(); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
-	query := `SELECT ` + findingCaseSuggestionCols + ` FROM finding_case_suggestions`
+	where := ""
 	args := []any{}
 	if state != "" {
-		query += ` WHERE state=$1`
+		where = ` WHERE state=$1`
 		args = append(args, state)
 	}
-	query += fmt.Sprintf(` ORDER BY id DESC LIMIT %d`, limit)
-	rows, err := d.Query(query, args...)
+	var total int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM finding_case_suggestions`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	listArgs := append(append([]any{}, args...), limit, offset)
+	query := fmt.Sprintf(`SELECT %s FROM finding_case_suggestions%s ORDER BY id DESC LIMIT $%d OFFSET $%d`,
+		findingCaseSuggestionCols, where, len(args)+1, len(args)+2)
+	rows, err := d.Query(query, listArgs...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
-	var out []*FindingCaseSuggestion
+	out := make([]*FindingCaseSuggestion, 0, limit)
 	for rows.Next() {
 		s, err := scanFindingCaseSuggestion(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, s)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
 }
 
 // DecideFindingCaseSuggestion accepts or rejects a pending suggestion. Accept

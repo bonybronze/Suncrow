@@ -27,6 +27,14 @@ func findingPaginationParam(raw string, fallback, upperBound int) int {
 	return value
 }
 
+func findingOffsetParam(raw string) int {
+	value := atoiDefault(strings.TrimSpace(raw), 0)
+	if value < 0 {
+		return 0
+	}
+	return value
+}
+
 // findingFilterFromQuery builds the shared findings filter from a request's
 // query string. The list / grouping / asset tree / export all share one parsing path; new filter options only change here.
 func findingFilterFromQuery(q url.Values) db.FindingFilter {

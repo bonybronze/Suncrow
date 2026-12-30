@@ -2254,6 +2254,13 @@ export interface FindingCaseSuggestion {
   created_at: string;
 }
 
+export interface FindingCaseSuggestionList {
+  items: FindingCaseSuggestion[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface FindingCaseReconcileRepair {
   id: number;
   case_id: number;

@@ -74,6 +74,7 @@ function suggestionChainSteps(chain: unknown): SuggestionChainStep[] {
 }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
+const SUGGESTION_PAGE_SIZE_OPTIONS = [5, 10, 20, 50];
 const ISSUE_SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 const ISSUE_GROUP_KINDS = ["dedup", "same_root_cause", "composite", "mixed", "legacy"] as const;
 const ISSUE_REPORT_STATES = ["dirty", "pending", "ready", "failed", "none"] as const;
@@ -125,6 +126,10 @@ export function IssuesView({ company }: { company?: string }) {
   const [detailLoading, setDetailLoading] = React.useState<number | null>(null);
   const [createOpen, setCreateOpen] = React.useState(false);
   const [suggestions, setSuggestions] = React.useState<FindingCaseSuggestion[]>([]);
+  const [suggestionsTotal, setSuggestionsTotal] = React.useState(0);
+  const [suggestionPage, setSuggestionPage] = React.useState(1);
+  const [suggestionPageSize, setSuggestionPageSize] = React.useState(10);
+  const [suggestionsLoading, setSuggestionsLoading] = React.useState(false);
   const [decidingId, setDecidingId] = React.useState<number | null>(null);
   const [ruleAutoAccept, setRuleAutoAccept] = React.useState(false);
   const [ruleBusy, setRuleBusy] = React.useState(false);
@@ -228,20 +233,12 @@ export function IssuesView({ company }: { company?: string }) {
       offset: (page - 1) * pageSize,
     };
     if (state !== "all") params.state = state;
-    Promise.all([
-      api.listGlobalFindingCases(params),
-      api.findingCaseGlobalStats(base),
-      api.listFindingCaseSuggestions("pending").catch(() => []),
-    ])
-      .then(([list, st, suggestionRes]) => {
+    Promise.all([api.listGlobalFindingCases(params), api.findingCaseGlobalStats(base)])
+      .then(([list, st]) => {
         if (cancelled) return;
         setItems(list.items ?? []);
         setTotal(list.total ?? 0);
         setStats(st);
-        const suggestionList = Array.isArray(suggestionRes)
-          ? suggestionRes
-          : ((suggestionRes as { items?: FindingCaseSuggestion[] })?.items ?? []);
-        setSuggestions(suggestionList);
       })
       .catch((e) => {
         if (!cancelled) toast.error(e instanceof Error ? e.message : String(e));
@@ -270,6 +267,46 @@ export function IssuesView({ company }: { company?: string }) {
     pageSize,
     reloadKey,
   ]);
+
+  // Pending suggestions are global and paged independently from the issue list.
+  // Keeping them out of the issue-list request avoids refetching on every filter
+  // or issue-page change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadKey is an explicit manual-refresh trigger.
+  React.useEffect(() => {
+    let cancelled = false;
+    setSuggestionsLoading(true);
+    api
+      .listFindingCaseSuggestions({
+        state: "pending",
+        limit: suggestionPageSize,
+        offset: (suggestionPage - 1) * suggestionPageSize,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const pageItems = res.items ?? [];
+        const nextTotal = Math.max(0, res.total ?? pageItems.length);
+        setSuggestionsTotal(nextTotal);
+        const lastPage = Math.max(1, Math.ceil(nextTotal / suggestionPageSize));
+        if (nextTotal === 0) {
+          setSuggestions([]);
+          if (suggestionPage !== 1) setSuggestionPage(1);
+          return;
+        }
+        if (suggestionPage > lastPage) {
+          setSuggestions([]);
+          setSuggestionPage(lastPage);
+          return;
+        }
+        setSuggestions(pageItems);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setSuggestionsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [suggestionPage, suggestionPageSize, reloadKey]);
 
   const detailRequest = React.useRef(0);
   const fetchDetail = React.useCallback((id: number) => {
@@ -341,6 +378,7 @@ export function IssuesView({ company }: { company?: string }) {
             auto: res.auto_accepted,
           }),
         );
+        setSuggestionPage(1);
       }
       refresh();
     } catch (e) {
@@ -929,69 +967,92 @@ export function IssuesView({ company }: { company?: string }) {
         </div>
       </div>
 
-      {suggestions.length > 0 && (
-        <Card className="gap-0 border-dashed">
-          <CardContent className="flex flex-col gap-2 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-sm">{t("Pending suggestions")}</span>
-              <Badge variant="secondary">{suggestions.length}</Badge>
-              <span className="text-muted-foreground text-xs">
-                {ruleAutoAccept
-                  ? t(
-                      "Only same-asset/same-vulnclass rule suggestions are applied automatically. AI and composite suggestions still need confirmation.",
-                    )
-                  : t("Suggestions are proposals from rules or AI and never change issues automatically.")}
-              </span>
-            </div>
-            {suggestions.map((s) => (
-              <div key={s.id} className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs">
-                <Badge variant="outline">{s.action}</Badge>
-                <Badge variant="outline">{relationKindLabel(s.relation_kind)}</Badge>
-                {s.proposed_severity && (
-                  <span className="inline-flex items-center gap-1 text-muted-foreground">
-                    {s.relation_kind === "composite_escalation"
-                      ? t("Accepting confirms issue severity")
-                      : t("Suggested severity")}
-                    {severityBadge(s.proposed_severity as Severity)}
-                  </span>
-                )}
-                <span className="min-w-0 flex-1 truncate">
-                  #{s.finding_id}
-                  {s.other_finding_ids && s.other_finding_ids.length > 0
-                    ? ` + ${s.other_finding_ids.map((id) => `#${id}`).join(", ")}`
-                    : ""}
-                  {s.rationale ? ` · ${s.rationale}` : ""}
+      {(suggestionsTotal > 0 || suggestions.length > 0) && (
+        <Card className="gap-0 overflow-hidden border-dashed">
+          <CardContent className="flex flex-col gap-0 px-0">
+            <div
+              className={cn("flex flex-col gap-2 px-4 py-3 transition-opacity", suggestionsLoading && "opacity-60")}
+              aria-busy={suggestionsLoading}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-sm">{t("Pending suggestions")}</span>
+                <Badge variant="secondary">{suggestionsTotal}</Badge>
+                {suggestionsLoading && <Spinner className="size-3.5" />}
+                <span className="text-muted-foreground text-xs">
+                  {ruleAutoAccept
+                    ? t(
+                        "Only same-asset/same-vulnclass rule suggestions are applied automatically. AI and composite suggestions still need confirmation.",
+                      )
+                    : t("Suggestions are proposals from rules or AI and never change issues automatically.")}
                 </span>
-                {canOperate && (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={decidingId === s.id}
-                      onClick={() => void decideSuggestion(s.id, true)}
-                    >
-                      {t("Accept suggestion")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={decidingId === s.id}
-                      onClick={() => void decideSuggestion(s.id, false)}
-                    >
-                      {t("Reject suggestion")}
-                    </Button>
-                  </>
-                )}
-                {suggestionChainSteps(s.chain).length > 0 && (
-                  <div className="basis-full pl-0.5 text-[11px] text-muted-foreground">
-                    {t("Chain")}:{" "}
-                    {suggestionChainSteps(s.chain)
-                      .map((step) => `#${step.finding_id ?? "?"} ${step.vulnclass ?? step.role ?? ""}`.trim())
-                      .join(" → ")}
-                  </div>
-                )}
               </div>
-            ))}
+              {suggestions.map((s) => (
+                <div key={s.id} className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs">
+                  <Badge variant="outline">{s.action}</Badge>
+                  <Badge variant="outline">{relationKindLabel(s.relation_kind)}</Badge>
+                  {s.proposed_severity && (
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      {s.relation_kind === "composite_escalation"
+                        ? t("Accepting confirms issue severity")
+                        : t("Suggested severity")}
+                      {severityBadge(s.proposed_severity as Severity)}
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1 truncate">
+                    #{s.finding_id}
+                    {s.other_finding_ids && s.other_finding_ids.length > 0
+                      ? ` + ${s.other_finding_ids.map((id) => `#${id}`).join(", ")}`
+                      : ""}
+                    {s.rationale ? ` · ${s.rationale}` : ""}
+                  </span>
+                  {canOperate && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={decidingId === s.id}
+                        onClick={() => void decideSuggestion(s.id, true)}
+                      >
+                        {t("Accept suggestion")}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={decidingId === s.id}
+                        onClick={() => void decideSuggestion(s.id, false)}
+                      >
+                        {t("Reject suggestion")}
+                      </Button>
+                    </>
+                  )}
+                  {suggestionChainSteps(s.chain).length > 0 && (
+                    <div className="basis-full pl-0.5 text-[11px] text-muted-foreground">
+                      {t("Chain")}:{" "}
+                      {suggestionChainSteps(s.chain)
+                        .map((step) => `#${step.finding_id ?? "?"} ${step.vulnclass ?? step.role ?? ""}`.trim())
+                        .join(" → ")}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+            {suggestionsTotal > 0 && (
+              <TablePagination
+                page={suggestionPage}
+                pageSize={suggestionPageSize}
+                total={suggestionsTotal}
+                onPageChange={(nextPage) => {
+                  if (nextPage !== suggestionPage) setSuggestions([]);
+                  setSuggestionPage(nextPage);
+                }}
+                onPageSizeChange={(nextSize) => {
+                  if (nextSize !== suggestionPageSize) setSuggestions([]);
+                  setSuggestionPageSize(nextSize);
+                  setSuggestionPage(1);
+                }}
+                pageSizeOptions={SUGGESTION_PAGE_SIZE_OPTIONS}
+              />
+            )}
           </CardContent>
         </Card>
       )}

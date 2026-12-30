@@ -892,14 +892,21 @@ func (s *Server) listFindingCaseSuggestions(w http.ResponseWriter, r *http.Reque
 	if !s.findingCasesReady(w) {
 		return
 	}
-	state := strings.TrimSpace(r.URL.Query().Get("state"))
-	limit := findingPaginationParam(r.URL.Query().Get("limit"), 50, 200)
-	items, err := s.m.pg.ListFindingCaseSuggestions(state, limit)
+	q := r.URL.Query()
+	state := strings.TrimSpace(q.Get("state"))
+	limit := findingPaginationParam(q.Get("limit"), 50, 200)
+	offset := findingOffsetParam(q.Get("offset"))
+	items, total, err := s.m.pg.ListFindingCaseSuggestionsPage(state, limit, offset)
 	if err != nil {
 		writeFindingCaseError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":  items,
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+	})
 }
 
 func (s *Server) runFindingCaseRuleSuggestions(w http.ResponseWriter, r *http.Request) {

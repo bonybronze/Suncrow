@@ -36,6 +36,25 @@ func TestFindingPaginationParam(t *testing.T) {
 	}
 }
 
+func TestFindingOffsetParam(t *testing.T) {
+	for _, test := range []struct {
+		name, raw string
+		want      int
+	}{
+		{name: "missing", raw: "", want: 0},
+		{name: "invalid", raw: "not-a-number", want: 0},
+		{name: "negative", raw: "-20", want: 0},
+		{name: "zero", raw: "0", want: 0},
+		{name: "valid", raw: "40", want: 40},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := findingOffsetParam(test.raw); got != test.want {
+				t.Fatalf("findingOffsetParam(%q)=%d, want %d", test.raw, got, test.want)
+			}
+		})
+	}
+}
+
 func TestFindingGroupsReturnsTaskBucketsAndNormalizesPagination(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
