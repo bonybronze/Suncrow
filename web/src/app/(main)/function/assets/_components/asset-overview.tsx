@@ -17,6 +17,7 @@ import { STAT_TONE_TILE, type StatTone } from "@/components/stat-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { formatBytes } from "@/lib/format";
 import type { Asset, AssetHealth, AssetOverview, AssetQualityReport, AssetSourceKind } from "@/lib/types";
@@ -96,11 +97,34 @@ export function AssetOverviewPanel({
   onBackfillCollection: () => void;
 }) {
   if (!overview) {
+    if (loading) {
+      return (
+        <div className="scrollbar-soft min-h-0 flex-1 space-y-3 overflow-y-auto pb-2" aria-busy="true">
+          <span className="sr-only">{t("Loading…")}</span>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, index) => (
+              <Skeleton key={index} className="h-[104px] rounded-xl" />
+            ))}
+          </div>
+          <div className="grid gap-3 xl:grid-cols-[1.35fr_1fr]">
+            <div className="space-y-3">
+              <Skeleton className="h-56 rounded-xl" />
+              <Skeleton className="h-56 rounded-xl" />
+              <Skeleton className="h-44 rounded-xl" />
+            </div>
+            <div className="space-y-3">
+              <Skeleton className="h-56 rounded-xl" />
+              <Skeleton className="h-64 rounded-xl" />
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <Card className="flex min-h-64 flex-1 items-center justify-center">
         <div className="flex flex-col items-center gap-2 text-muted-foreground text-sm">
-          <RefreshCwIcon className={cn("size-5", loading && "animate-spin")} />
-          {loading ? t("Loading…") : t("No data.")}
+          <RefreshCwIcon className="size-5" />
+          {t("No data.")}
         </div>
       </Card>
     );

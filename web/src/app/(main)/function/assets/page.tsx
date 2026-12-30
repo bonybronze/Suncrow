@@ -54,7 +54,7 @@ import {
 } from "@/components/company-picker";
 import { PageHeader } from "@/components/page-header";
 import { RefreshButton } from "@/components/refresh-button";
-import { TABLE_PAGE_SIZE_OPTIONS, TablePagination } from "@/components/table-pagination";
+import { DEFAULT_TABLE_PAGE_SIZE, TABLE_PAGE_SIZE_OPTIONS, TablePagination } from "@/components/table-pagination";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -93,10 +93,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useClientPagination } from "@/hooks/use-client-pagination";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -640,7 +640,10 @@ export default function AssetsPage() {
   const [qualityLoading, setQualityLoading] = React.useState(false);
   const [qualitySelected, setQualitySelected] = React.useState<Set<number>>(() => new Set());
   const [qualityReviewing, setQualityReviewing] = React.useState(false);
-  const qualityPagination = useClientPagination(qualityRows, `${plane}:${qualityOpen ? "open" : "closed"}`);
+  const [qualityPage, setQualityPage] = React.useState(1);
+  const [qualityPageSize, setQualityPageSize] = React.useState(DEFAULT_TABLE_PAGE_SIZE);
+  const [qualityReloadKey, setQualityReloadKey] = React.useState(0);
+  const qualityRequestRef = React.useRef(0);
   const [overview, setOverview] = React.useState<AssetOverview | null>(null);
   const [health, setHealth] = React.useState<AssetHealth | null>(null);
   const [overviewLoading, setOverviewLoading] = React.useState(false);
@@ -679,6 +682,15 @@ export default function AssetsPage() {
   }, []);
 
   const setQuery = React.useCallback((value: string) => dispatch({ type: "queryChanged", query: value }), []);
+  const clearAssetFilters = React.useCallback(() => {
+    setQuery("");
+    setFacets({});
+    setUrlFreshness("");
+    setUrlRelationKind("");
+    setUrlHasRelation("");
+    setRiskFilter("");
+    setUrlArchived("");
+  }, [setQuery, setRiskFilter, setUrlArchived, setUrlFreshness, setUrlHasRelation, setUrlRelationKind]);
   React.useEffect(() => {
     try {
       window.localStorage.setItem(EXTERNAL_COLUMN_STORAGE_KEY, JSON.stringify(visibleColumnsByType));
@@ -762,18 +774,34 @@ export default function AssetsPage() {
       });
   }, [companyId, unassignedOnly]);
 
-  const loadQualityRows = React.useCallback(async () => {
-    setQualityLoading(true);
-    try {
-      const result = await api.suspiciousAssets("", 100, 0, companyId);
-      setQualityRows(result.assets);
-      setQualityTotal(result.total);
-    } catch (e) {
-      toast.error(t("Failed to load asset quality: {error}", { error: String((e as Error)?.message ?? e) }));
-    } finally {
-      setQualityLoading(false);
-    }
-  }, [companyId]);
+  const loadQualityRows = React.useCallback(
+    async (pageNumber: number, pageSize: number) => {
+      const request = ++qualityRequestRef.current;
+      setQualityLoading(true);
+      try {
+        const result = await api.suspiciousAssets("", pageSize, (pageNumber - 1) * pageSize, companyId);
+        if (qualityRequestRef.current !== request) return;
+        setQualityRows(result.assets);
+        setQualityTotal(result.total);
+        const lastPage = Math.max(1, Math.ceil(result.total / pageSize));
+        if (pageNumber > lastPage) setQualityPage(lastPage);
+      } catch (e) {
+        if (qualityRequestRef.current !== request) return;
+        toast.error(t("Failed to load asset quality: {error}", { error: String((e as Error)?.message ?? e) }));
+      } finally {
+        if (qualityRequestRef.current === request) setQualityLoading(false);
+      }
+    },
+    [companyId],
+  );
+
+  // The quality sheet is server-paginated; paging must not slice a capped first
+  // page on the client (assets beyond the cap were previously unreachable).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: qualityReloadKey is an explicit reload trigger.
+  React.useEffect(() => {
+    if (!qualityOpen) return;
+    void loadQualityRows(qualityPage, qualityPageSize);
+  }, [qualityOpen, qualityPage, qualityPageSize, qualityReloadKey, loadQualityRows]);
 
   const refresh = React.useCallback(() => {
     loadMeta();
@@ -783,8 +811,8 @@ export default function AssetsPage() {
       loadHealth();
     }
     dispatch({ type: "refreshRequested" });
-    if (qualityOpen) void loadQualityRows();
-  }, [loadMeta, loadQuality, loadOverview, loadHealth, loadQualityRows, qualityOpen, plane]);
+    if (qualityOpen) setQualityReloadKey((value) => value + 1);
+  }, [loadMeta, loadQuality, loadOverview, loadHealth, qualityOpen, plane]);
 
   const refreshPriorities = React.useCallback(async () => {
     if (priorityRefreshing) return;
@@ -874,6 +902,20 @@ export default function AssetsPage() {
   );
   const appliedFilterResetKeyRef = React.useRef(filterResetKey);
   const pendingPageResetRef = React.useRef(false);
+
+  // Any change to the result scope (search, quick filters, sort, archive view,
+  // scope or page) invalidates the selected IDs; otherwise a bulk action can
+  // silently target rows that are no longer visible. Mirrors the plane panel.
+  const selectionScopeKey = React.useMemo(
+    () => JSON.stringify([plane, tab, page, size, archivedOnly, filterResetKey, effectiveQuery]),
+    [plane, tab, page, size, archivedOnly, filterResetKey, effectiveQuery],
+  );
+  const selectionScopeKeyRef = React.useRef(selectionScopeKey);
+  React.useEffect(() => {
+    if (selectionScopeKeyRef.current === selectionScopeKey) return;
+    selectionScopeKeyRef.current = selectionScopeKey;
+    dispatch({ type: "selection/cleared" });
+  }, [selectionScopeKey]);
 
   // Quick-filter values belong to the active tab; carrying them across tabs
   // would silently turn most values into zero-result filters.
@@ -1318,7 +1360,8 @@ export default function AssetsPage() {
   const openQuality = () => {
     setQualityOpen(true);
     setQualitySelected(new Set());
-    void loadQualityRows();
+    setQualityPage(1);
+    setQualityReloadKey((value) => value + 1);
   };
 
   const toggleQuality = (id: number) => {
@@ -1689,7 +1732,7 @@ export default function AssetsPage() {
                 variant="outline"
                 size="sm"
                 className="h-8 shrink-0"
-                disabled={exporting || (exportTabForcesCompany && !companyScopeAvailable)}
+                disabled={exporting || (exportTabForcesCompany ? !companyScopeAvailable : total === 0)}
                 title={exportTabForcesCompany && !companyScopeAvailable ? t("Select a company first.") : undefined}
                 onClick={() => {
                   if (exportTabForcesCompany) setExportScope("company");
@@ -2302,12 +2345,9 @@ export default function AssetsPage() {
                 <TableRow>
                   <TableHead className="w-9">
                     <Checkbox
-                      checked={
-                        qualityPagination.pageItems.length > 0 &&
-                        qualitySelected.size === qualityPagination.pageItems.length
-                      }
+                      checked={qualityRows.length > 0 && qualitySelected.size === qualityRows.length}
                       onCheckedChange={(checked) =>
-                        setQualitySelected(new Set(checked ? qualityPagination.pageItems.map((asset) => asset.id) : []))
+                        setQualitySelected(new Set(checked ? qualityRows.map((asset) => asset.id) : []))
                       }
                     />
                   </TableHead>
@@ -2331,7 +2371,7 @@ export default function AssetsPage() {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  qualityPagination.pageItems.map((asset) => (
+                  qualityRows.map((asset) => (
                     <TableRow key={asset.id}>
                       <TableCell>
                         <Checkbox
@@ -2365,15 +2405,16 @@ export default function AssetsPage() {
             </Table>
           </div>
           <TablePagination
-            page={qualityPagination.page}
-            pageSize={qualityPagination.pageSize}
-            total={qualityPagination.total}
+            page={qualityPage}
+            pageSize={qualityPageSize}
+            total={qualityTotal}
             onPageChange={(nextPage) => {
-              qualityPagination.setPage(nextPage);
+              setQualityPage(nextPage);
               setQualitySelected(new Set());
             }}
             onPageSizeChange={(nextSize) => {
-              qualityPagination.onPageSizeChange(nextSize);
+              setQualityPageSize(nextSize);
+              setQualityPage(1);
               setQualitySelected(new Set());
             }}
           />
@@ -2412,6 +2453,10 @@ export default function AssetsPage() {
   function renderAssetTable(type: AssetTypeTab) {
     const data = rowsTab === type ? rows : [];
     const columns = assetColumnsFor(type);
+    const hasActiveFilters =
+      Boolean(effectiveQuery.trim()) ||
+      Boolean(priorityBandParam || scoredParam || freshnessParam || relationKindParam || hasRelationParam) ||
+      archivedOnly;
     const common = {
       loaded,
       loading,
@@ -2427,6 +2472,8 @@ export default function AssetsPage() {
       onDelete: openDelete,
       onToggle: (id: number) => dispatch({ type: "selection/toggled", id }),
       companyName,
+      hasActiveFilters,
+      onClearFilters: clearAssetFilters,
     };
     switch (type) {
       case "root_domain":
@@ -2669,6 +2716,8 @@ function AssetTable({
   rows,
   selected,
   onToggleAll,
+  hasActiveFilters,
+  onClearFilters,
   children,
 }: {
   columns: AssetColumn[];
@@ -2683,6 +2732,8 @@ function AssetTable({
   rows: Asset[];
   selected: Set<number>;
   onToggleAll: (ids: number[]) => void;
+  hasActiveFilters: boolean;
+  onClearFilters: () => void;
   children: React.ReactNode;
 }) {
   const childRows = React.Children.toArray(children);
@@ -2726,18 +2777,35 @@ function AssetTable({
             <TableBody>
               {childRows.length > 0 ? (
                 childRows
+              ) : loading || !loaded ? (
+                Array.from({ length: 6 }).map((_, index) => (
+                  <TableRow key={`asset-skeleton-${index}`} className="h-14 hover:bg-transparent">
+                    <TableCell>
+                      <Skeleton className="size-4 rounded-sm" />
+                    </TableCell>
+                    {shownColumns.map((column) => (
+                      <TableCell key={column.label}>
+                        <Skeleton className="h-4 w-full max-w-[180px]" />
+                      </TableCell>
+                    ))}
+                    <TableCell />
+                  </TableRow>
+                ))
               ) : (
                 <TableRow className="hover:bg-transparent">
                   <TableCell colSpan={shownColumns.length + 2} className="py-16 text-center">
                     <div className="flex flex-col items-center gap-2 text-muted-foreground">
-                      {loading ? (
-                        <RefreshCwIcon className="size-5 animate-spin" />
-                      ) : (
-                        <span className="flex size-9 items-center justify-center rounded-full bg-muted">
-                          <ServerIcon className="size-4" />
-                        </span>
+                      <span className="flex size-10 items-center justify-center rounded-xl bg-muted/60">
+                        <ServerIcon className="size-4" />
+                      </span>
+                      <span className="font-medium text-sm">
+                        {hasActiveFilters ? t("No matching assets.") : t("No data.")}
+                      </span>
+                      {hasActiveFilters && (
+                        <Button variant="outline" size="sm" className="mt-1" onClick={onClearFilters}>
+                          {t("Clear filters")}
+                        </Button>
                       )}
-                      <span className="text-sm">{loaded ? t("No data.") : t("Loading…")}</span>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -3931,15 +3999,15 @@ function AssetDetailSheet({
               </div>
             )}
           </SheetHeader>
-          <div className="flex shrink-0 gap-1 border-b bg-muted/10 px-5 py-2">
-            <div className="flex flex-1 gap-1">
+          <div className="no-scrollbar flex shrink-0 gap-1 overflow-x-auto border-b bg-muted/10 px-5 py-2">
+            <div className="flex min-w-max flex-1 gap-1">
               {detailTabs.map(({ key, label }) => (
                 <button
                   key={key}
                   type="button"
                   onClick={() => setDetailTab(key)}
                   className={cn(
-                    "flex-1 rounded-md px-3 py-1.5 font-medium text-xs transition-colors",
+                    "flex-1 whitespace-nowrap rounded-md px-3 py-1.5 font-medium text-xs transition-colors",
                     detailTab === key
                       ? "bg-background text-foreground shadow-sm ring-1 ring-border"
                       : "text-muted-foreground hover:text-foreground",
@@ -4000,6 +4068,7 @@ function AssetDetailSheet({
                         hint={metric.hint}
                         mono={metric.mono}
                         valueClass={metric.valueClass}
+                        empty={metric.empty}
                       />
                     ))}
                   </div>
@@ -5288,13 +5357,30 @@ function MetricTile({
   hint,
   mono,
   valueClass,
+  empty,
 }: {
   label: string;
   value?: string;
   hint?: string;
   mono?: boolean;
   valueClass?: string;
+  empty?: DetailEmptyState;
 }) {
+  let body: React.ReactNode;
+  if (value) {
+    body = textOrDash(value);
+  } else if (empty) {
+    body = (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="cursor-help border-muted-foreground/40 border-b border-dotted">{empty.label}</span>
+        </TooltipTrigger>
+        <TooltipContent>{empty.hint ?? empty.label}</TooltipContent>
+      </Tooltip>
+    );
+  } else {
+    body = textOrDash(value);
+  }
   return (
     <div className="min-w-0 rounded-xl border bg-muted/15 px-3 py-2.5">
       <p className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide">{label}</p>
@@ -5307,7 +5393,7 @@ function MetricTile({
         )}
         title={value}
       >
-        {textOrDash(value)}
+        {body}
       </p>
       {hint ? <p className="mt-0.5 truncate text-[10px] text-muted-foreground">{hint}</p> : null}
     </div>
@@ -5378,6 +5464,7 @@ type AssetMetric = {
   hint?: string;
   mono?: boolean;
   valueClass?: string;
+  empty?: DetailEmptyState;
 };
 
 type DetailEmptyState = { label: string; hint?: string };
@@ -5398,6 +5485,7 @@ function assetMetrics(asset: Asset, company: string): AssetMetric[] {
     value: status,
     mono: true,
     valueClass: asset.status_code != null && status ? httpStatusTone(asset.status_code) : undefined,
+    empty: httpFieldEmpty(asset),
   };
   const lastSeen = formatShortDateTime(asset.last_seen, { seconds: false, empty: "—" });
   const lastSeenMetric: AssetMetric = {
@@ -5416,13 +5504,13 @@ function assetMetrics(asset: Asset, company: string): AssetMetric[] {
       return [
         { label: "IP", value: asset.ip, mono: true },
         { label: t("C-segment"), value: asset.c_segment, mono: true },
-        { label: t("Country / region"), value: countryLabel(asset.country_code) },
+        { label: t("Country / region"), value: countryLabel(asset.country_code), empty: geoFieldEmpty(asset) },
         lastSeenMetric,
       ];
     case "subdomain":
       return [
         { label: t("Record type"), value: asset.record_type, mono: true },
-        { label: t("Country / region"), value: countryLabel(asset.country_code) },
+        { label: t("Country / region"), value: countryLabel(asset.country_code), empty: geoFieldEmpty(asset) },
         { label: t("ICP filing"), value: asset.icp },
         lastSeenMetric,
       ];
@@ -5439,6 +5527,7 @@ function assetMetrics(asset: Asset, company: string): AssetMetric[] {
         {
           label: t("Service"),
           value: firstNonEmpty(asset.service_name, asset.service_type),
+          empty: httpFieldEmpty(asset),
           hint:
             [
               asset.port != null ? `${t("Port")} ${asset.port}` : "",
@@ -5447,14 +5536,14 @@ function assetMetrics(asset: Asset, company: string): AssetMetric[] {
               .filter(Boolean)
               .join(" · ") || undefined,
         },
-        { label: "IP", value: asset.ip, mono: true },
+        { label: "IP", value: asset.ip, mono: true, empty: geoFieldEmpty(asset) },
         lastSeenMetric,
       ];
     case "endpoint":
       return [
         statusMetric,
         { label: t("Method"), value: asset.method, mono: true },
-        { label: "IP", value: asset.ip, mono: true },
+        { label: "IP", value: asset.ip, mono: true, empty: geoFieldEmpty(asset) },
         lastSeenMetric,
       ];
   }
