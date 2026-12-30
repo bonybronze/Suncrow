@@ -92,6 +92,9 @@ function browser(respond, protocol = "https:") {
         document,
         FormData,
         URLSearchParams,
+        AbortController,
+        setTimeout,
+        clearTimeout,
         localStorage: {
           getItem: (k) => storage.get(k) ?? null,
           setItem: (k, v) => storage.set(k, v),
