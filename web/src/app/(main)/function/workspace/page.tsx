@@ -313,7 +313,7 @@ export default function WorkspacePage() {
                         <button
                           type="button"
                           onClick={() => (e.dir ? navigateTo(e.path) : openFile(e))}
-                          className="flex min-w-0 items-center gap-2 text-left hover:underline"
+                          className="flex w-full min-w-0 items-center gap-2 text-left hover:underline"
                         >
                           {e.dir ? (
                             <FolderIcon className="size-4 shrink-0 text-blue-500" />
@@ -491,46 +491,41 @@ function WorkspaceEntryLabel({ entry }: { entry: WorkspaceEntry }) {
   const ref = entry.ref;
   if (ref?.kind === "task_main") {
     return (
-      <span className="flex min-w-0 flex-col">
-        <span className="truncate text-sm font-medium">{t("Main agent / Planner")}</span>
-        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="font-mono">{entry.name}</span>
-          <span className="truncate">{t("Shared working directory")}</span>
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+          {entry.name}
         </span>
+        <span className="shrink-0 text-sm">{t("Main agent / Planner")}</span>
+        <span className="min-w-0 truncate text-muted-foreground text-xs">{t("Shared working directory")}</span>
       </span>
     );
   }
   if (ref?.kind === "task_uploads") {
     return (
-      <span className="flex min-w-0 flex-col">
-        <span className="truncate text-sm font-medium">{t("Task attachments")}</span>
-        <span className="truncate font-mono text-xs text-muted-foreground">{entry.name}</span>
-      </span>
-    );
-  }
-  if (ref?.kind === "task") {
-    const id = ref.id ?? entry.name;
-    return (
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="truncate text-sm font-medium">{ref.title?.trim() || t("Task #{id}", { id })}</span>
-        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="shrink-0 font-mono">#{id}</span>
-          {ref.state && <StatusBadge domain="task" value={ref.state} dot />}
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+          {entry.name}
         </span>
+        <span className="min-w-0 truncate text-sm">{t("Task attachments")}</span>
       </span>
     );
   }
-  if (ref?.kind === "task_intent") {
+  if (ref?.kind === "task" || ref?.kind === "task_intent") {
     const id = ref.id ?? entry.name;
+    const title = ref.title?.trim() || (ref.kind === "task" ? t("Task #{id}", { id }) : t("Worker #{id}", { id }));
     return (
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="truncate text-sm font-medium">{ref.title?.trim() || t("Worker #{id}", { id })}</span>
-        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="shrink-0 font-mono">#{id}</span>
-          {ref.state && <StatusBadge domain="intent" value={ref.state} dot />}
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+          #{id}
         </span>
+        <span className="min-w-0 flex-1 truncate text-sm" title={title}>
+          {title}
+        </span>
+        {ref.state && (
+          <StatusBadge domain={ref.kind === "task" ? "task" : "intent"} value={ref.state} dot className="shrink-0" />
+        )}
       </span>
     );
   }
-  return <span className="truncate font-mono text-sm">{entry.name}</span>;
+  return <span className="min-w-0 flex-1 truncate font-mono text-sm">{entry.name}</span>;
 }
