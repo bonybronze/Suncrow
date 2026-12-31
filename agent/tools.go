@@ -3326,6 +3326,9 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// Native scan plane: one-shot scan jobs only. The scheduler stays
 		// operator-owned; the planner can create, wait/poll and inspect results.
 		t.createScanJobTool(), t.getScanStatusTool(), t.listScanResultsTool(), t.listScanProfilesTool(),
+		// resolve_scan_candidate: write back the verified outcome of one scan
+		// candidate of this task (confirmed + finding_id, or rejected).
+		t.resolveScanCandidateTool(),
 	}
 	return append(tools, t.FindingCaseTools()...)
 }

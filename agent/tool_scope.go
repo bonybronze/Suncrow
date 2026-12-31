@@ -102,11 +102,12 @@ var taskRunTools = map[string]string{
 	"list_untested_assets": taskRunAccessNote,
 	"record_coverage":      taskRunAccessNote,
 	// Scan-plane tools: attributed to the current task.
-	"create_scan_job":    taskRunAccessNote,
-	"get_scan_status":    taskRunAccessNote,
-	"list_scan_results":  taskRunAccessNote,
-	"ingest_scan_output": taskRunWorkerNote,
-	"ingest_bbot":        taskRunWorkerNote,
+	"create_scan_job":        taskRunAccessNote,
+	"get_scan_status":        taskRunAccessNote,
+	"list_scan_results":      taskRunAccessNote,
+	"resolve_scan_candidate": taskRunAccessNote,
+	"ingest_scan_output":     taskRunWorkerNote,
+	"ingest_bbot":            taskRunWorkerNote,
 	// Asset priority ledger (task context).
 	"list_priority_entries":    taskRunAccessNote,
 	"get_priority_explanation": taskRunAccessNote,

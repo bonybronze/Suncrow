@@ -180,6 +180,7 @@ func TestPriorityToolActionClassification(t *testing.T) {
 		wantOK bool
 	}{
 		{"report_finding", `{}`, "review_finding_evidence", true},
+		{"resolve_scan_candidate", `{}`, "review_finding_evidence", true},
 		{"create_scan_job", `{}`, "run_scan_job", true},
 		{"ingest_asset_observations", `{}`, "ingest_observations", true},
 		{"mcp__scanner__nmap_scan", `{}`, "refresh_service_fingerprint", true},

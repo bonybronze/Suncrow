@@ -563,7 +563,7 @@ const plannerScanCandidateRule = `
 
 [Code-owned scan candidate handoff]
 
-When a scan candidate is the starting point of an intent, pass its canonical id in scan_candidate_ids (at most 8) instead of copying its details into the summary. When a capture-gated passive_traffic_signals entry is the starting point, pass its key in traffic_signal_keys (at most 8); these signals are symptom leads, not findings. The worker must reproduce the behavior with live evidence before calling report_finding. Do not pass duplicate or rejected candidates, forged traffic keys, or references from another task.`
+When a scan candidate is the starting point of an intent, pass its canonical id in scan_candidate_ids (at most 8) instead of copying its details into the summary. When a capture-gated passive_traffic_signals entry is the starting point, pass its key in traffic_signal_keys (at most 8); these signals are symptom leads, not findings. The worker must reproduce the behavior with live evidence before calling report_finding, then write the outcome back with resolve_scan_candidate: outcome=confirmed with the finding_id returned by report_finding, or outcome=rejected when the candidate was disproven. Do not dispatch a candidate that is already confirmed or rejected again, and do not pass duplicate or rejected candidates, forged traffic keys, or references from another task.`
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
 // steps (so users can see how it reads the situation and judges goals — the

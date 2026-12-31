@@ -1,6 +1,8 @@
 # 扫描候选到 Worker 验证的证据交接优化方案
 
-> 状态（2026-12-31）：设计评审稿，待评审；本文方案尚未实现，本轮不改变任何 Agent 的默认工具集。
+> 状态（2026-12-31）：**P1 与 P2-C 已落地，P2-D（扫描截图交接）未实施**。P1 = 候选读取完整性 + 结构化下发
+> （`scan_candidate_ids` / `traffic_signal_keys` → `get_intent_context`）；P2-C = `resolve_scan_candidate`
+> 回写 `confirmed`/`rejected` 与 `finding_id`（Planner、Worker 默认集新增该工具，其他角色不变）。
 > 定位：原生扫描面与任务执行（Planner → Worker → 验证 → Finding）之间的证据交接闭环。
 
 ## 0. 结论
@@ -130,6 +132,15 @@
 
 ### 3.3 方案 C（P2）：候选结果回写与 Finding 关联
 
+**实施状态**：已落地。`db.ScanStore.ResolveScanCandidate`（`db/scan_candidate_resolution.go`）实现校验与状态机，
+工具 `resolve_scan_candidate`（`agent/scan_tools.go`）默认加入 `WorkerTools()`、`PlannerTools()`，进入
+`taskRunTools` 的作用域标注与 `intercept.noTargetTools`（其 reason 文本不参与目标提取）。不新增表或迁移；
+复用 `scan_candidates` 的列、CHECK 约束、`finding_id` 外键与 UPDATE 触发器。`confirmed` 的 `finding_id`
+必须是 `report_finding` 返回的 standalone finding id（仍须通过 `findings.task_id` 归属校验）。
+Worker/Planner 的代码级提示（`finding_workflow.go` 的 `scanCandidateResolutionGuidance`、
+`planner.go` 的 `plannerScanCandidateRule`）要求先 `report_finding` 再 confirmed 回写、证伪则 rejected。
+`resolve_scan_candidate` 同时登记为优先行动日志的 `review_finding_evidence`，不会被误记成 `run_scan_job`。
+
 **目标**：让候选有终态。验证过的候选变成 `confirmed` 并关联 finding；被证伪的变成 `rejected` 并退出资产弱点评分证据。
 
 **新增工具 `resolve_scan_candidate`**（task-scoped；默认绑定 WorkerTools + PlannerTools；不进 auto/pentest）
@@ -163,6 +174,8 @@
 **工作量**：中小。
 
 ### 3.4 方案 D（P2，可选）：把扫描截图交给 Worker 的 `inspect_image`
+
+**实施状态**：未实施（P1 / P2-C 落地后按需再排期）。
 
 **目标**：让扫描节点抓到的截图成为 Worker 视觉证据，而不是面板里才看得到的盲区。
 

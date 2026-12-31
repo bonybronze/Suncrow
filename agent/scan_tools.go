@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/LCUstiEcho/suncrow/db"
@@ -403,5 +404,67 @@ func (t *ToolSet) listScanProfilesTool() actool.CoreTool {
 				"count": len(out), "profiles": out,
 				"note": "pass id as profile_id to create_scan_job; scan output is observations plus unverified candidates, never findings",
 			})
+		})
+}
+
+// resolveScanCandidateTool lets a task agent write back the verified outcome
+// of a scan candidate it was handed (scan_candidate_ids in the intent payload
+// or the candidate list from list_scan_results). A confirmed outcome must
+// cite the standalone finding id returned by report_finding; a rejected one
+// must not. Duplicate rows are refused: only the canonical candidate carries a
+// terminal state. The existing scan_candidates UPDATE trigger queues asset
+// priority recomputation, so no extra bookkeeping happens here.
+func (t *ToolSet) resolveScanCandidateTool() actool.CoreTool {
+	return writeTool("resolve_scan_candidate",
+		"Write back the verified outcome of ONE scan candidate of this task (a candidate referenced by scan_candidate_ids in your intent context or listed by list_scan_results). A candidate is an unverified hint, not a finding: only call this after live verification. outcome=confirmed requires the standalone finding_id returned by report_finding (its JSON finding_id, not the exploration node id); outcome=rejected must omit finding_id and is how a disproven candidate stops feeding asset priority. Duplicate candidates are refused (use the canonical candidate id). Repeating the same terminal outcome is idempotent; switching between confirmed and rejected is refused.",
+		obj(map[string]any{
+			"candidate_id": idp("Canonical scan candidate id (scan_candidates.id, duplicate_of IS NULL)."),
+			"outcome":      str("confirmed | rejected"),
+			"finding_id":   idp("Standalone finding id returned by report_finding. Required for outcome=confirmed; omit for outcome=rejected."),
+			"reason":       str("Verification basis summary (1-2000 characters): what was tested and what proved or disproved the candidate. Recorded in the tool activity audit trail."),
+		}, "candidate_id", "outcome", "reason"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				CandidateID int64  `json:"candidate_id"`
+				Outcome     string `json:"outcome"`
+				FindingID   *int64 `json:"finding_id"`
+				Reason      string `json:"reason"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid resolve_scan_candidate input: " + err.Error()), nil
+			}
+			if a.CandidateID <= 0 {
+				return actool.Errorf("candidate_id is required"), nil
+			}
+			if t.taskID <= 0 {
+				return actool.Errorf("resolve_scan_candidate requires a task context"), nil
+			}
+			outcome := strings.ToLower(strings.TrimSpace(a.Outcome))
+			reason := strings.TrimSpace(a.Reason)
+			if reason == "" {
+				return actool.Errorf("reason is required"), nil
+			}
+			if utf8.RuneCountInString(reason) > 2000 {
+				return actool.Errorf("reason must be at most 2000 characters"), nil
+			}
+			if a.FindingID != nil && *a.FindingID <= 0 {
+				a.FindingID = nil
+			}
+			store, err := t.scanStore()
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			res, err := store.ResolveScanCandidate(ctx, t.taskID, a.CandidateID, outcome, a.FindingID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			out := map[string]any{
+				"candidate_id": res.CandidateID, "job_id": res.JobID, "state": res.State,
+				"changed": res.Changed, "idempotent": !res.Changed, "reason": reason,
+			}
+			if res.FindingID != nil {
+				out["finding_id"] = *res.FindingID
+			}
+			return jsonResult(out)
 		})
 }

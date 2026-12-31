@@ -293,7 +293,7 @@ Agent，用户可编辑或删除，见 `server/orchestration.go:1063`、`server/
   `ingest_asset_observations`、`get_asset_plane_overview`、`search_asset_plane`、`get_asset_plane_item`、
   `add_task_scope`、`list_untested_assets`、`list_priority_entries`、
   `get_priority_explanation`、`record_priority_decision`、`create_scan_job`、`get_scan_status`、
-  `list_scan_results`、`list_scan_profiles`、FC5（`add_company_scope` 已移出默认集，见 §5.27）。`goal_met` 在基础工具集中但默认不绑定给任何 Agent；资产覆盖关闭时移除
+  `list_scan_results`、`list_scan_profiles`、`resolve_scan_candidate`、FC5（`add_company_scope` 已移出默认集，见 §5.27）。`goal_met` 在基础工具集中但默认不绑定给任何 Agent；资产覆盖关闭时移除
   `list_untested_assets`，`add_task_scope` 保留。见 `agent/tools.go:3179`、`agent/toolcatalog.go:71`。
 - **`mainagent`**：无 S、`WebFetch` 或 interactive shell。默认是 `graph_overview`、`list_findings`、
   `list_facts`、`node_detail`、`expand_digest`、`get_worker_output`、`get_worker_trace`、
@@ -311,7 +311,7 @@ Agent，用户可编辑或删除，见 `server/orchestration.go:1063`、`server/
   WorkerTools 含
   `get_intent_context`、`list_findings`、`report_finding`、`record_fact`、`record_coverage`、
   `insert_assets`、`list_assets`、`get_asset_context`、`ingest_asset_observations`、P3、
-  `ingest_bbot`、`ingest_scan_output`、任务凭据读写、G7、`search_all_worker_traces`、
+  `ingest_bbot`、`ingest_scan_output`、`resolve_scan_candidate`、任务凭据读写、G7、`search_all_worker_traces`、
   `get_worker_trace`、`node_detail`、`knowledge_lookup`、`lease_status`、`wait_for_lease`、`task_brief`、FC2。
   它故意不拿 `MultiEdit`、`Glob`、`Grep`；资产覆盖关闭时移除 `record_coverage`。
   见 `agent/tools_insert.go:991`、`agent/worker.go:652`。
@@ -414,9 +414,9 @@ Agent，用户可编辑或删除，见 `server/orchestration.go:1063`、`server/
 | Agent | 默认 Skill | 默认 MCP | 建议默认工具（目标态） | 明确移出默认 / 显式 opt-in |
 |---|---|---|---|---|
 | `goals` | 无 | 无 | `set_goals`、`set_constraints`、`add_task_scope`（本任务，**已接入统一装配+allowlist**） | 其它全部（Skill/MCP/host 增强对 goals 跳过，多余绑定被 allowlist 丢弃） |
-| `planner` | 无（可按领域推荐只读评审类，默认关） | 无 | 图/finding/fact/资产/公司只读、`expand_digest`、`knowledge_lookup`、`upsert_hypothesis`、`record_capability`、`add_intent`、`report_planning_wait`、`list_planning_continuations`、`prove_goal`、`kill_work`、`steer_work`、`report_finding`、`add_task_scope`、`list_untested_assets`、优先级工具、`create_scan_job`/`get_scan_status`/`list_scan_results`/`list_scan_profiles`、FC5、`get_finding_traffic`、capture 开启时 TA7 | S/WebFetch、`add_company_scope`、interactive shell、默认 Skill/MCP |
+| `planner` | 无（可按领域推荐只读评审类，默认关） | 无 | 图/finding/fact/资产/公司只读、`expand_digest`、`knowledge_lookup`、`upsert_hypothesis`、`record_capability`、`add_intent`、`report_planning_wait`、`list_planning_continuations`、`prove_goal`、`kill_work`、`steer_work`、`report_finding`、`add_task_scope`、`list_untested_assets`、优先级工具、`create_scan_job`/`get_scan_status`/`list_scan_results`/`list_scan_profiles`/`resolve_scan_candidate`、FC5、`get_finding_traffic`、capture 开启时 TA7 | S/WebFetch、`add_company_scope`、interactive shell、默认 Skill/MCP |
 | `mainagent` | 无 | 无 | 图/finding/fact/资产只读、`add_hint`、`add_intent`、`steer_work`、`set_goals`/`set_constraints`（本任务）、`create_scan_job`/`get_scan_status`/`list_scan_results`/`list_scan_profiles`、`report_finding`、`record_fact`、`add_task_scope`、`list_untested_assets`、FC5、`get_finding_traffic`、capture 开启时 TA7 | S/WebFetch、`add_company_scope`、interactive shell、默认 Skill/MCP；如“人工对话里用 Skill”有产品需求，则逐个显式授权并提示上下文限制 |
-| `worker` | `api-recon`（修复 §5.19 沙箱附件挂载后保留；也可按任务域推荐其它执行/评审 Skill，默认关） | 无 | 6 个 SDK 文件工具 + Bash/Sleep + WebFetch（task sandbox 内）、WorkerTools 执行/回读工具、A13 的执行与只读核心（C2/payload 等控制类动作按任务/审批显式启用）、`ask_operator`、`inspect_image`、`solve_captcha`、`get_finding_traffic`、P3、G7（可选）、TT4+TA7（capture 开启时）、任务凭据读写；配置可用 provider 后按需获 `mailbox_create/list/read` | `mcp_status`（或按可见性过滤）、`access_file_write`/`access_upload`（继续默认不绑）、`add_company_scope`、默认 MCP；C2 listener/payload/stage/delete 等高危子集默认只给受审任务 |
+| `worker` | `api-recon`（修复 §5.19 沙箱附件挂载后保留；也可按任务域推荐其它执行/评审 Skill，默认关） | 无 | 6 个 SDK 文件工具 + Bash/Sleep + WebFetch（task sandbox 内）、WorkerTools 执行/回读工具（含 `resolve_scan_candidate` 候选结果回写）、A13 的执行与只读核心（C2/payload 等控制类动作按任务/审批显式启用）、`ask_operator`、`inspect_image`、`solve_captcha`、`get_finding_traffic`、P3、G7（可选）、TT4+TA7（capture 开启时）、任务凭据读写；配置可用 provider 后按需获 `mailbox_create/list/read` | `mcp_status`（或按可见性过滤）、`access_file_write`/`access_upload`（继续默认不绑）、`add_company_scope`、默认 MCP；C2 listener/payload/stage/delete 等高危子集默认只给受审任务 |
 | `auto` | 无（代码硬排除） | 无（代码硬排除） | `list_tasks`、`list_llm_profiles`、`spawn_task`、`pause_task`、`resume_task`（§3.5 补）、`get_task_graph`、`list_task_findings`、`add_task_hint`、`get/list/search_task_worker_trace(s)`、`get_task_node_detail`、资产 `list/insert/ingest/get_asset_context`、`list_companies`、`add_company_scope`、`set_goals`/`set_constraints`（显式 task_id）、`mcp_status`（脱敏）、`create/update_skill`、`create/update_custom_tool`、`create/update_mcp`（全部保留持久化审批） | `report_finding`、`update_finding_report`、`get_finding_traffic`、`bind_finding_traffic`（无 task 上下文或语义不符）、`access_list`/`access_get`/`access_c2_list`（当前无 task 必失败）、`delete_assets_by_host`（已移出默认；管理员显式绑定后仍需 dry-run + 一次性 token + 强制 operator 审批 + 审计，§5.17 已修复） |
 | `pentest` | 无默认（**方案 B 已落地**；只读评审类可按需） | 无 | **方案 B（已落地 §5.11）**：chat-only 渗透助手——资产库读写 + 文件工具 + 可选 web_search/Skill/MCP；任务型执行引导操作员建任务（或让 Auto `spawn_task`）。方案 A（operator 批准 scope 的 task/sandbox 会话）留作中期可选升级 | `report_finding`、`list_findings`、凭据、`ask_operator`、A13、`api-recon`、默认 MCP 均已移出；`Bash`/`WebFetch` 仅在被注入时可用（required 的对话不注入） |
 | `reporter` | 无 | 无 | `update_finding_report`（限 `SourceTasks`）、`get_task_graph`/`list_task_findings`/`get_task_node_detail`/worker trace（全部限 `SourceTasks`）、`get_finding_traffic`（限 `SourceTasks`、只读） | 不带来源范围的 6 个任务读取工具、`bind_finding_traffic`、S/WebFetch（或明确标注为不可用的固定能力且不默认注入）、手工会话入口、默认 Skill/MCP |

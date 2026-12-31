@@ -12,6 +12,17 @@ import (
 
 const findingIDGuidance = "\n\n**Finding ID conventions**: finding_id is the standalone vulnerability record ID; finding_node_id is the exploration node ID. The id returned by list_findings / list_task_findings / node_detail / get_task_node_detail remains the exploration node ID; read the standalone ID from the finding_id in the same response. get_finding_traffic / bind_finding_traffic use the standalone finding_id. update_finding_report takes finding_node_id (its legacy alias finding_id accepts the same exploration node ID); never pass the standalone finding record ID there. Do not feed the number on the first line of report_finding to the evidence tools, and do not guess other numbers after an ID error."
 
+const scanCandidateResolutionGuidance = "\n\n**Scan candidate resolution**: a scan candidate (scan_candidates in the intent context, or a row from list_scan_results) is an unverified hint, not a finding. After live verification, write the outcome back with resolve_scan_candidate: if the vulnerability is reproduced, call report_finding first and pass its returned standalone finding_id with outcome=confirmed; if the candidate is disproved, call resolve_scan_candidate with outcome=rejected and omit finding_id. Always state the concrete verification reason. Duplicate candidates are refused (use the canonical candidate id); a candidate already confirmed or rejected cannot be switched."
+
+func scanCandidateGuidance(tools []actool.CoreTool) string {
+	for _, tool := range tools {
+		if tool.Name() == "resolve_scan_candidate" {
+			return scanCandidateResolutionGuidance
+		}
+	}
+	return ""
+}
+
 // The server supplies the persisted setting. A missing setting/host is off.
 // Consulted at assembly and again on writes so an already-running session
 // cannot keep binding after the user switches the feature off.
@@ -158,8 +169,9 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 		}
 		// The standing guidance stays empty: the binding-off notes ride on the
 		// tool descriptions, so a disabled deployment keeps the same contract the
-		// PG test asserts (def.FindingGuidance == "").
-		return out, ""
+		// PG test asserts (no traffic-binding guidance when the switch is off).
+		// Scan-candidate resolution is independent of the binding switch.
+		return out, scanCandidateGuidance(out)
 	}
 	out := append([]actool.CoreTool(nil), tools...)
 	has := map[string]bool{}
@@ -200,6 +212,7 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 	if guidance != "" || has["get_finding_traffic"] || has["update_finding_report"] {
 		guidance += findingIDGuidance
 	}
+	guidance += scanCandidateGuidance(out)
 	return out, guidance
 }
 

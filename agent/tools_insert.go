@@ -1107,6 +1107,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.ingestBbot(),
 		// scanner output (nmap -oX) by path, without the raw output.
 		t.ingestScanOutput(),
+		// Write back the verified outcome of a scan candidate handed to this
+		// intent (scan_candidate_ids): confirmed with a finding_id, or rejected.
+		t.resolveScanCandidateTool(),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),

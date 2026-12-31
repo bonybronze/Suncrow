@@ -34,7 +34,10 @@ var noTargetTools = toolSet(
 	"ingest_asset_observations", "record_coverage",
 	// scan-plane control tools read/write jobs and results; scan nodes enforce
 	// their own target scope, so a URL in a filter is not a connection here.
+	// resolve_scan_candidate writes a candidate's verified state/finding link:
+	// its reason text is free-form and names no connection.
 	"create_scan_job", "get_scan_status", "list_scan_results", "list_scan_profiles",
+	"resolve_scan_candidate",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	// cross-task orchestration, findings and retests (server)

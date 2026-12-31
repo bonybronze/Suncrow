@@ -439,6 +439,8 @@ func classifyPriorityToolAction(toolName string, input json.RawMessage) (priorit
 	switch name {
 	case "report_finding":
 		return priorityActionClassification{ActionType: "review_finding_evidence", Categories: []string{"finding_evidence"}}, true
+	case "resolve_scan_candidate":
+		return priorityActionClassification{ActionType: "review_finding_evidence", Categories: []string{"finding_evidence", "scan_candidates"}}, true
 	case "create_scan_job":
 		return priorityActionClassification{ActionType: "run_scan_job", Categories: []string{"http_profile", "service_fingerprint", "technology", "tls", "scan_candidates"}}, true
 	case "ingest_scan_output":
