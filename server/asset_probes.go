@@ -24,7 +24,7 @@ const (
 // controls cadence, enablement and records the returned summary. The pass
 // refreshes HTTP status/title/server for assets that still lack them and fills
 // favicon hashes for assets that already have a status code.
-func (s *Server) collectAssetProbes(placement scanJobPlacement) (int, string, error) {
+func (s *Server) collectAssetProbes(placement scanJobPlacement, recheckDays int) (int, string, error) {
 	store := s.scanStore()
 	if store == nil {
 		return 0, "", errors.New("database unavailable")
@@ -37,7 +37,7 @@ func (s *Server) collectAssetProbes(placement scanJobPlacement) (int, string, er
 		log.Printf("[asset-probe] profile: %v", err)
 		return 0, "", fmt.Errorf("asset-refresh profile: %w", err)
 	}
-	candidates, err := store.ClaimProbeCandidates(assetProbeCollectorBatch, assetProbeCollectorRetry)
+	candidates, err := store.ClaimProbeCandidatesWithRecheck(assetProbeCollectorBatch, assetProbeCollectorRetry, recheckDays)
 	if err != nil {
 		log.Printf("[asset-probe] claim candidates: %v", err)
 		return 0, "", fmt.Errorf("claim candidates: %w", err)
@@ -47,6 +47,7 @@ func (s *Server) collectAssetProbes(placement scanJobPlacement) (int, string, er
 	}
 	jobs := 0
 	queuedAssets := 0
+	queuedRechecks := 0
 	invalidAssets := 0
 	failures := 0
 	var firstErr error
@@ -55,6 +56,8 @@ func (s *Server) collectAssetProbes(placement scanJobPlacement) (int, string, er
 		end := start
 		urls := make([]string, 0, assetProbeCollectorBatch)
 		assetIDs := make([]int64, 0, assetProbeCollectorBatch)
+		fillIDs := make([]int64, 0, assetProbeCollectorBatch)
+		recheckIDs := make([]int64, 0, assetProbeCollectorBatch)
 		seen := map[string]bool{}
 		for end < len(candidates) && candidates[end].CompanyID == companyID {
 			item := candidates[end]
@@ -68,6 +71,11 @@ func (s *Server) collectAssetProbes(placement scanJobPlacement) (int, string, er
 				seen[item.URL] = true
 				urls = append(urls, item.URL)
 				assetIDs = append(assetIDs, item.AssetID)
+				if item.Recheck {
+					recheckIDs = append(recheckIDs, item.AssetID)
+				} else {
+					fillIDs = append(fillIDs, item.AssetID)
+				}
 			}
 			end++
 		}
@@ -78,17 +86,24 @@ func (s *Server) collectAssetProbes(placement scanJobPlacement) (int, string, er
 				if firstErr == nil {
 					firstErr = err
 				}
-				if releaseErr := store.ReleaseProbeCandidates(assetIDs); releaseErr != nil {
-					log.Printf("[asset-probe] release company=%d assets=%d: %v", companyID, len(assetIDs), releaseErr)
+				if releaseErr := store.ReleaseProbeCandidates(fillIDs); releaseErr != nil {
+					log.Printf("[asset-probe] release company=%d assets=%d: %v", companyID, len(fillIDs), releaseErr)
+				}
+				if releaseErr := store.ReleaseProbeRechecks(recheckIDs); releaseErr != nil {
+					log.Printf("[asset-probe] release rechecks company=%d assets=%d: %v", companyID, len(recheckIDs), releaseErr)
 				}
 			} else {
 				jobs++
 				queuedAssets += len(assetIDs)
+				queuedRechecks += len(recheckIDs)
 			}
 		}
 		start = end
 	}
 	message := fmt.Sprintf("queued %d job(s) for %d asset(s)", jobs, queuedAssets)
+	if queuedRechecks > 0 {
+		message += fmt.Sprintf("; %d periodic recheck(s)", queuedRechecks)
+	}
 	if invalidAssets > 0 {
 		message += fmt.Sprintf("; skipped %d invalid url asset(s)", invalidAssets)
 	}

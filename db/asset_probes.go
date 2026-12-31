@@ -11,12 +11,14 @@ import (
 // missing or disabled.
 var ErrAssetRefreshProfileUnavailable = errors.New("asset-refresh profile is unavailable")
 
-// ProbeCandidate is one HTTP service that still needs a status or favicon.
+// ProbeCandidate is one HTTP service that needs a metadata fill or a periodic
+// recheck.
 type ProbeCandidate struct {
 	AssetID     int64
 	CompanyID   int64
 	CompanyName string
 	URL         string
+	Recheck     bool
 }
 
 // AssetRefreshProfileID returns the newest enabled asset-refresh profile.
@@ -37,28 +39,7 @@ LIMIT 1`).Scan(&id)
 	return id, nil
 }
 
-// ClaimProbeCandidates selects library HTTP assets that still lack a status
-// code or a favicon. The scan-node profile combines both probes in one httpx
-// run, so task-less FOFA assets no longer sit permanently without HTTP
-// metadata. Favicons are only retried for 2xx/3xx responses: error pages and
-// JSON APIs have no icon to fetch. Each asset gets at most three automatic
-// attempts (six hours apart, then 24 hours), after which it is left alone.
-func (s *ScanStore) ClaimProbeCandidates(limit int, retryAfter time.Duration) ([]ProbeCandidate, error) {
-	if limit <= 0 || limit > 1000 {
-		limit = 200
-	}
-	if retryAfter <= 0 {
-		retryAfter = 6 * time.Hour
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() //nolint:errcheck
-
-	query := `
-WITH candidates AS (
-    SELECT a.id
+const probeEligibleFromWhere = `
     FROM assets a
     JOIN companies c ON c.id=a.company_id` + maintenanceURLHostJoin + `
     WHERE a.type IN ('app','service','endpoint')
@@ -66,7 +47,52 @@ WITH candidates AS (
       AND a.company_id IS NOT NULL
       AND a.quality = 'ok'
       AND url_host.host <> ''` + maintenanceApprovedScopeFilter + `
-` + maintenanceValidHostFilter + `
+` + maintenanceValidHostFilter
+
+const probeActiveJobFilter = `
+      AND NOT EXISTS (
+          SELECT 1
+          FROM scan_jobs j
+          JOIN scan_profiles p ON p.id=j.profile_id
+          WHERE p.name='asset-refresh'
+            AND j.status IN ('queued','running','paused')
+            AND j.scope_snapshot->'urls' ? a.url
+      )`
+
+// ClaimProbeCandidates selects library HTTP assets that still lack a status
+// code or a favicon. The scan-node profile combines both probes in one httpx
+// run, so task-less FOFA assets no longer sit permanently without HTTP
+// metadata. Favicons are only retried for 2xx/3xx responses: error pages and
+// JSON APIs have no icon to fetch. Each asset gets at most three automatic
+// attempts (six hours apart, then 24 hours), after which it is left alone.
+func (s *ScanStore) ClaimProbeCandidates(limit int, retryAfter time.Duration) ([]ProbeCandidate, error) {
+	return s.ClaimProbeCandidatesWithRecheck(limit, retryAfter, 0)
+}
+
+// ClaimProbeCandidatesWithRecheck fills missing HTTP metadata first and then,
+// when recheckDays > 0, claims a bounded batch of existing HTTP assets whose
+// last probe is older than the configured interval. Recheck claims only stamp
+// probe_attempted_at; they never consume the missing-field retry budget.
+func (s *ScanStore) ClaimProbeCandidatesWithRecheck(limit int, retryAfter time.Duration, recheckDays int) ([]ProbeCandidate, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	if retryAfter <= 0 {
+		retryAfter = 6 * time.Hour
+	}
+	if recheckDays < 0 {
+		recheckDays = 0
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	fillQuery := `
+WITH candidates AS (
+    SELECT a.id
+` + probeEligibleFromWhere + `
       AND (
           (a.status_code IS NULL AND cardinality(COALESCE(a.task_ids,'{}')) = 0)
           OR (
@@ -82,14 +108,7 @@ WITH candidates AS (
               ELSE ($2::int * interval '1 second')
           END
       )
-      AND NOT EXISTS (
-          SELECT 1
-          FROM scan_jobs j
-          JOIN scan_profiles p ON p.id=j.profile_id
-          WHERE p.name='asset-refresh'
-            AND j.status IN ('queued','running','paused')
-            AND j.scope_snapshot->'urls' ? a.url
-      )
+` + probeActiveJobFilter + `
     ORDER BY (a.status_code IS NULL) DESC, a.last_seen DESC NULLS LAST, a.id
     LIMIT $1
     FOR UPDATE OF a SKIP LOCKED
@@ -106,7 +125,49 @@ FROM assets a
 JOIN companies c ON c.id=a.company_id
 JOIN claimed ON claimed.id=a.id
 ORDER BY a.company_id, a.id`
-	rows, err := tx.Query(query, limit, int(retryAfter/time.Second))
+	out, err := scanProbeCandidates(tx, fillQuery, limit, int(retryAfter/time.Second))
+	if err != nil {
+		return nil, err
+	}
+	if recheckDays > 0 && len(out) < limit {
+		recheckQuery := `
+WITH candidates AS (
+    SELECT a.id
+` + probeEligibleFromWhere + `
+      AND COALESCE(a.probe_attempted_at, a.last_seen, a.created_at) < now() - ($2::int * interval '1 day')
+` + probeActiveJobFilter + `
+    ORDER BY COALESCE(a.probe_attempted_at, a.last_seen, a.created_at) ASC, a.id
+    LIMIT $1
+    FOR UPDATE OF a SKIP LOCKED
+), claimed AS (
+    UPDATE assets a
+    SET probe_attempted_at=now()
+    FROM candidates c
+    WHERE a.id=c.id
+    RETURNING a.id, a.company_id, a.url
+)
+SELECT a.id, a.company_id, c.name, a.url
+FROM assets a
+JOIN companies c ON c.id=a.company_id
+JOIN claimed ON claimed.id=a.id
+ORDER BY a.company_id, a.id`
+		rechecks, err := scanProbeCandidates(tx, recheckQuery, limit-len(out), recheckDays)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rechecks {
+			rechecks[i].Recheck = true
+		}
+		out = append(out, rechecks...)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func scanProbeCandidates(tx *sql.Tx, query string, args ...any) ([]ProbeCandidate, error) {
+	rows, err := tx.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -125,9 +186,6 @@ ORDER BY a.company_id, a.id`
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
 	return out, nil
 }
 
@@ -141,6 +199,19 @@ func (s *ScanStore) ReleaseProbeCandidates(assetIDs []int64) error {
 UPDATE assets
 SET probe_attempted_at=CASE WHEN probe_attempts <= 1 THEN NULL ELSE now() END,
     probe_attempts=GREATEST(probe_attempts-1, 0)
+WHERE id = ANY($1::bigint[])`, assetIDs)
+	return err
+}
+
+// ReleaseProbeRechecks makes periodic-recheck candidates due again after a job
+// could not be created or started. It leaves probe_attempts untouched.
+func (s *ScanStore) ReleaseProbeRechecks(assetIDs []int64) error {
+	if len(assetIDs) == 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`
+UPDATE assets
+SET probe_attempted_at=NULL
 WHERE id = ANY($1::bigint[])`, assetIDs)
 	return err
 }

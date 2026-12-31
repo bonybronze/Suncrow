@@ -74,7 +74,7 @@ func (s *Server) executeScanMaintenance(store *db.ScanStore, policy scan.Mainten
 	case scan.MaintenanceKeyAutoScreenshot:
 		jobs, message, err = s.collectMissingScreenshots(placement)
 	case scan.MaintenanceKeyAssetRefresh:
-		jobs, message, err = s.collectAssetProbes(placement)
+		jobs, message, err = s.collectAssetProbes(placement, policy.RecheckDays)
 	default:
 		err = fmt.Errorf("unknown maintenance workflow %q", policy.Key)
 	}

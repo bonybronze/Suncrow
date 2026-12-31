@@ -424,7 +424,7 @@ func (s *ScanStore) EnsureBuiltinProfiles() error {
 							"web_server": true,
 							"cdn":        false,
 							"jarm":       false,
-							"tls":        false,
+							"tls":        true,
 							"favicon":    true,
 							"screenshot": false,
 							"threads":    8,

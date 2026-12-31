@@ -412,7 +412,7 @@ func collectionTLS(raws ...json.RawMessage) (map[string]any, []AssetCertificate)
 			Subject:           collectionAnyString(node, "subject_dn", "subject", "subject_cn", "subject_dn"),
 			Issuer:            collectionAnyString(node, "issuer_dn", "issuer", "issuer_cn"),
 			Serial:            collectionAnyString(node, "serial", "serial_number"),
-			SANs:              collectionStringSlice(node["sans"], node["san"], node["dns_names"]),
+			SANs:              collectionStringSlice(node["sans"], node["san"], node["dns_names"], node["subject_an"]),
 			NotBefore:         collectionAnyTime(node["not_before"], node["notBefore"], node["notbefore"]),
 			NotAfter:          collectionAnyTime(node["not_after"], node["notAfter"], node["notafter"]),
 			Chain:             chain,

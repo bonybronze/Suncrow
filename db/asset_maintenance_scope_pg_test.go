@@ -122,3 +122,92 @@ RETURNING id`, companyID, rawURL, host, root).Scan(&id); err != nil {
 		}
 	}
 }
+
+func TestClaimProbeCandidatesWithRecheckHonorsIntervalAndScope(t *testing.T) {
+	d, err := Open(scratchDSN(t, "probe_recheck"))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	store := d.Scans()
+
+	suffix := time.Now().UnixNano()
+	domain := fmt.Sprintf("recheck-%d.test", suffix)
+	outside := fmt.Sprintf("outside-recheck-%d.test", suffix)
+	var companyID int64
+	if err := d.QueryRow(`INSERT INTO companies(name, nkey) VALUES ($1, $1) RETURNING id`,
+		fmt.Sprintf("recheck-%d", suffix)).Scan(&companyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`
+INSERT INTO company_scope(company_id, kind, domain, raw, approved_by_operator)
+VALUES ($1, 'domain', $2, $2, TRUE)`, companyID, domain); err != nil {
+		t.Fatal(err)
+	}
+
+	insertAsset := func(rawURL, host, root string, statusCode int, lastSeen time.Time) int64 {
+		t.Helper()
+		var id int64
+		if err := d.QueryRow(`
+INSERT INTO assets(type, service_type, company_id, url, domain, root_domain, quality, status_code, favicon_mmh3, last_seen)
+VALUES ('service', 'http', $1, $2, $3, $4, 'ok', $5, 'favicon-hash', $6)
+RETURNING id`, companyID, rawURL, host, root, statusCode, lastSeen).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	staleAt := time.Now().Add(-10 * 24 * time.Hour)
+	oldID := insertAsset("https://old."+domain+"/", "old."+domain, domain, 200, staleAt)
+	freshID := insertAsset("https://fresh."+domain+"/", "fresh."+domain, domain, 200, time.Now())
+	outsideID := insertAsset("https://old."+outside+"/", "old."+outside, outside, 200, staleAt)
+
+	claimed, err := store.ClaimProbeCandidatesWithRecheck(100, 6*time.Hour, 7)
+	if err != nil {
+		t.Fatalf("claim recheck candidates: %v", err)
+	}
+	got := map[int64]ProbeCandidate{}
+	for _, item := range claimed {
+		got[item.AssetID] = item
+	}
+	item, ok := got[oldID]
+	if !ok || !item.Recheck {
+		t.Fatalf("stale in-scope asset was not claimed for recheck: %+v", claimed)
+	}
+	if _, ok := got[freshID]; ok {
+		t.Fatalf("fresh asset %d was claimed before its recheck interval", freshID)
+	}
+	if _, ok := got[outsideID]; ok {
+		t.Fatalf("out-of-scope asset %d was claimed for recheck", outsideID)
+	}
+
+	var attempts int
+	var attemptedAt *time.Time
+	if err := d.QueryRow(`SELECT probe_attempts, probe_attempted_at FROM assets WHERE id=$1`, oldID).
+		Scan(&attempts, &attemptedAt); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 0 || attemptedAt == nil {
+		t.Fatalf("recheck must stamp probe_attempted_at without consuming attempts: attempts=%d at=%v", attempts, attemptedAt)
+	}
+
+	again, err := store.ClaimProbeCandidatesWithRecheck(100, 6*time.Hour, 7)
+	if err != nil {
+		t.Fatalf("second claim: %v", err)
+	}
+	for _, item := range again {
+		if item.AssetID == oldID {
+			t.Fatalf("asset %d was rechecked twice before its interval elapsed", oldID)
+		}
+	}
+
+	if err := store.ReleaseProbeRechecks([]int64{oldID}); err != nil {
+		t.Fatalf("release recheck: %v", err)
+	}
+	if err := d.QueryRow(`SELECT probe_attempted_at FROM assets WHERE id=$1`, oldID).Scan(&attemptedAt); err != nil {
+		t.Fatal(err)
+	}
+	if attemptedAt != nil {
+		t.Fatalf("released recheck should be due again: probe_attempted_at=%v", attemptedAt)
+	}
+}

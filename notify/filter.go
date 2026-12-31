@@ -52,6 +52,8 @@ type Filter struct {
 	OnSourceHealth bool `json:"on_source_health"`
 	// OnAssetStale opts this channel into daily stale-asset summaries.
 	OnAssetStale bool `json:"on_asset_stale"`
+	// OnAssetCertExpiry opts this channel into TLS certificate expiry alerts.
+	OnAssetCertExpiry bool `json:"on_asset_cert_expiry"`
 }
 
 // ParseFilter parses a channel's filter configuration.
@@ -137,6 +139,9 @@ func Match(f Filter, s Snapshot) bool {
 	}
 	if s.Kind == EventAssetStale {
 		return f.OnAssetStale
+	}
+	if s.Kind == EventAssetCertExpiry {
+		return f.OnAssetCertExpiry
 	}
 	// Status-change events are only received by channels that explicitly opted
 	// in. Default is off, because the vast majority of users expect "push" to

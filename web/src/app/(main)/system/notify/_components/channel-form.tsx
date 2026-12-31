@@ -160,6 +160,7 @@ export function FilterSummary({ filter }: { filter: NotificationFilter }) {
   if (filter.on_risk_change) parts.push(t("includes risk state change alerts"));
   if (filter.on_source_health) parts.push(t("includes collection source health alerts"));
   if (filter.on_asset_stale) parts.push(t("includes stale asset summaries"));
+  if (filter.on_asset_cert_expiry) parts.push(t("includes TLS certificate expiry alerts"));
   if (parts.length === 0) {
     return <p className="text-muted-foreground text-sm">{t("All vulnerabilities")}</p>;
   }

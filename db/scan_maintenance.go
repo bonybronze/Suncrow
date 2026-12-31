@@ -24,11 +24,12 @@ type UpdateScanMaintenanceReq struct {
 	NodePlacement       *string
 	PinnedNodeID        *int64
 	AllowRemoteOverflow *bool
+	RecheckDays         *int
 	UpdatedBy           string
 }
 
 const scanMaintenanceCols = `key, name, description, enabled, cron_expr, timezone,
-	node_placement, pinned_node_id, allow_remote_overflow,
+	node_placement, pinned_node_id, allow_remote_overflow, recheck_days,
 	next_run_at, last_run_at, last_status, last_message, last_jobs, updated_by, updated_at`
 
 func scanMaintenanceSchedule(sc interface{ Scan(...any) error }) (*scan.MaintenanceSchedule, error) {
@@ -39,7 +40,7 @@ func scanMaintenanceSchedule(sc interface{ Scan(...any) error }) (*scan.Maintena
 		last   sql.NullTime
 	)
 	if err := sc.Scan(&item.Key, &item.Name, &item.Description, &item.Enabled,
-		&item.CronExpr, &item.Timezone, &item.NodePlacement, &pinned, &item.AllowRemoteOverflow,
+		&item.CronExpr, &item.Timezone, &item.NodePlacement, &pinned, &item.AllowRemoteOverflow, &item.RecheckDays,
 		&next, &last, &item.LastStatus, &item.LastMessage, &item.LastJobs,
 		&item.UpdatedBy, &item.UpdatedAt); err != nil {
 		return nil, err
@@ -144,6 +145,16 @@ func (s *ScanStore) UpdateScanMaintenanceSchedule(key string, req UpdateScanMain
 	if overflow && placement != scan.NodePlacementLocalFirst {
 		return nil, errors.New("allow_remote_overflow is only allowed for local_first placement")
 	}
+	recheckDays := current.RecheckDays
+	if req.RecheckDays != nil {
+		recheckDays = *req.RecheckDays
+	}
+	if recheckDays < 0 || recheckDays > 365 {
+		return nil, errors.New("recheck_days must be between 0 and 365")
+	}
+	if current.Key != scan.MaintenanceKeyAssetRefresh && recheckDays != 0 {
+		return nil, errors.New("recheck_days is only supported for asset-refresh")
+	}
 	if _, _, err := scan.ParseCronSchedule(cronExpr, timezone); err != nil {
 		return nil, err
 	}
@@ -163,9 +174,9 @@ func (s *ScanStore) UpdateScanMaintenanceSchedule(key string, req UpdateScanMain
 UPDATE scan_maintenance_schedules
 SET enabled=$2, cron_expr=$3, timezone=$4, next_run_at=$5,
     node_placement=$6, pinned_node_id=$7, allow_remote_overflow=$8,
-    updated_by=$9, updated_at=now()
+    recheck_days=$9, updated_by=$10, updated_at=now()
 WHERE key=$1`, current.Key, enabled, cronExpr, timezone, next,
-		placement, pinned, overflow, strings.TrimSpace(req.UpdatedBy))
+		placement, pinned, overflow, recheckDays, strings.TrimSpace(req.UpdatedBy))
 	if err != nil {
 		return nil, err
 	}

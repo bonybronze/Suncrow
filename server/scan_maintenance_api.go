@@ -15,6 +15,7 @@ type scanMaintenanceBody struct {
 	NodePlacement       *string `json:"node_placement"`
 	PinnedNodeID        *int64  `json:"pinned_node_id"`
 	AllowRemoteOverflow *bool   `json:"allow_remote_overflow"`
+	RecheckDays         *int    `json:"recheck_days"`
 }
 
 // GET /api/scan/maintenance-schedules
@@ -51,6 +52,7 @@ func (s *Server) patchScanMaintenanceSchedule(w http.ResponseWriter, r *http.Req
 		NodePlacement:       body.NodePlacement,
 		PinnedNodeID:        body.PinnedNodeID,
 		AllowRemoteOverflow: body.AllowRemoteOverflow,
+		RecheckDays:         body.RecheckDays,
 		UpdatedBy:           "operator",
 	})
 	if errors.Is(err, db.ErrScanMaintenanceNotFound) {

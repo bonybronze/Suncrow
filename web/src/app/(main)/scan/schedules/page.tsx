@@ -450,6 +450,13 @@ export default function ScanSchedulesPage() {
                         </Badge>
                       </div>
                       <p className="mt-0.5 text-muted-foreground text-xs">{description}</p>
+                      {item.key === "asset-refresh" && (
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          {item.recheck_days > 0
+                            ? t("Recheck every {days} days", { days: item.recheck_days })
+                            : t("Periodic recheck off")}
+                        </p>
+                      )}
                     </div>
                     <Switch
                       checked={item.enabled}
@@ -749,6 +756,7 @@ function MaintenanceDialog({
   const [timezone, setTimezone] = React.useState("Asia/Shanghai");
   const [placement, setPlacement] = React.useState("auto");
   const [overflow, setOverflow] = React.useState(false);
+  const [recheckDays, setRecheckDays] = React.useState("0");
   const [saving, setSaving] = React.useState(false);
 
   React.useEffect(() => {
@@ -758,6 +766,7 @@ function MaintenanceDialog({
     setTimezone(item.timezone || "Asia/Shanghai");
     setPlacement(item.node_placement || "auto");
     setOverflow(item.allow_remote_overflow === true);
+    setRecheckDays(String(item.recheck_days ?? 0));
   }, [item]);
 
   if (!item) return null;
@@ -765,8 +774,16 @@ function MaintenanceDialog({
   const preset = MAINTENANCE_PRESETS.some((option) => option.cron === trimmedCron) ? trimmedCron : "custom";
   const label = item.key === "auto-screenshot" ? t("Automatic screenshots") : t("Asset refresh");
   const zones = Array.from(new Set([...MAINTENANCE_TIMEZONES, timezone]));
+  const parsedRecheckDays = Number(recheckDays);
+  const recheckValid =
+    item.key !== "asset-refresh" ||
+    (Number.isInteger(parsedRecheckDays) && parsedRecheckDays >= 0 && parsedRecheckDays <= 365);
 
   const save = async () => {
+    if (!recheckValid) {
+      toast.error(t("Periodic recheck must be a whole number between 0 and 365 days"));
+      return;
+    }
     setSaving(true);
     try {
       await api.scanUpdateMaintenanceSchedule(item.key, {
@@ -775,6 +792,7 @@ function MaintenanceDialog({
         timezone,
         node_placement: placement,
         allow_remote_overflow: placement === "local_first" && overflow,
+        ...(item.key === "asset-refresh" ? { recheck_days: parsedRecheckDays } : {}),
       });
       toast.success(t("Schedule updated"));
       await onSaved();
@@ -875,6 +893,26 @@ function MaintenanceDialog({
                 {t("Allow remote overflow when the local node is busy or offline")}
               </span>
             </label>
+          )}
+          {item.key === "asset-refresh" && (
+            <div className="space-y-1.5">
+              <Label htmlFor="maintenance-recheck-days">{t("Periodic recheck (days)")}</Label>
+              <Input
+                id="maintenance-recheck-days"
+                type="number"
+                min={0}
+                max={365}
+                step={1}
+                value={recheckDays}
+                onChange={(event) => setRecheckDays(event.target.value)}
+                disabled={saving}
+              />
+              <p className="text-[11px] text-muted-foreground">
+                {t(
+                  "0 disables periodic recheck. Assets not probed for this many days are re-probed in limited batches, including existing HTTP metadata and TLS certificates.",
+                )}
+              </p>
+            </div>
           )}
         </div>
         <DialogFooter>

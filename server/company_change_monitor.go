@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"time"
 
@@ -47,6 +48,7 @@ func (m *companyChangeMonitor) Run(ctx context.Context) {
 		if m.tick%6 == 0 {
 			m.scanSourceHealth(ctx)
 			m.scanStaleAssets(ctx)
+			m.scanCertExpiry(ctx)
 		}
 		m.tick++
 		timer.Reset(5 * time.Minute)
@@ -272,6 +274,117 @@ HAVING count(*) > 0`, db.AssetFreshnessStaleDays)
 		dedupe := fmt.Sprintf("asset-stale:%d:%s:%s", item.companyID, item.plane, day)
 		if _, _, err := m.s.m.pg.AddNotificationEventDeduped(ctx, notify.EventAssetStale, 0, snap, dedupe); err != nil {
 			log.Printf("[change-monitor] stale notify company=%d: %v", item.companyID, err)
+		}
+	}
+}
+
+// scanCertExpiry raises deduplicated alerts when the latest known certificate
+// of an asset enters the 30/14/7-day expiry windows. It is read-only and rides
+// on certificates collected by normal scans or the asset-refresh workflow.
+func (m *companyChangeMonitor) scanCertExpiry(ctx context.Context) {
+	rows, err := m.s.m.pg.QueryContext(ctx, `
+WITH latest AS (
+    SELECT DISTINCT ON (asset_id) asset_id, fingerprint_sha256, subject, issuer, not_after
+    FROM asset_certificates
+    WHERE not_after IS NOT NULL AND not_after > now()
+    ORDER BY asset_id, last_seen DESC, not_after DESC
+)
+SELECT a.company_id, COALESCE(c.name,''), a.id,
+       COALESCE(NULLIF(a.url,''), NULLIF(a.domain,''), NULLIF(a.ip,''), ''),
+       latest.fingerprint_sha256, latest.subject, latest.issuer, latest.not_after
+FROM latest
+JOIN assets a ON a.id=latest.asset_id
+JOIN companies c ON c.id=a.company_id
+WHERE a.quality='ok'
+  AND latest.not_after > now()
+  AND latest.not_after <= now() + interval '30 days'
+ORDER BY latest.not_after ASC
+LIMIT 500`)
+	if err != nil {
+		log.Printf("[change-monitor] cert expiry: %v", err)
+		return
+	}
+	defer rows.Close()
+	base := notifyBaseURL(m.s.m.pg)
+	type certGroup struct {
+		companyID                                  int64
+		company, fingerprint, subject, issuer      string
+		sampleAsset                                string
+		count                                      int
+		notAfter                                   time.Time
+	}
+	groups := map[string]*certGroup{}
+	order := []string{}
+	for rows.Next() {
+		var (
+			companyID                                     int64
+			company, assetName, fingerprint, subject      string
+			issuer                                        string
+			assetID                                       int64
+			notAfter                                      time.Time
+		)
+		if err := rows.Scan(&companyID, &company, &assetID, &assetName,
+			&fingerprint, &subject, &issuer, &notAfter); err != nil {
+			log.Printf("[change-monitor] cert expiry scan: %v", err)
+			return
+		}
+		key := fmt.Sprintf("%d:%s", companyID, fingerprint)
+		group, ok := groups[key]
+		if !ok {
+			group = &certGroup{
+				companyID:   companyID,
+				company:     company,
+				fingerprint: fingerprint,
+				subject:     subject,
+				issuer:      issuer,
+				sampleAsset: assetName,
+				notAfter:    notAfter,
+			}
+			groups[key] = group
+			order = append(order, key)
+		}
+		group.count++
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("[change-monitor] cert expiry rows: %v", err)
+		return
+	}
+	for _, key := range order {
+		item := groups[key]
+		days := int(math.Ceil(time.Until(item.notAfter).Hours() / 24))
+		if days < 1 {
+			days = 1
+		}
+		threshold := 30
+		switch {
+		case days <= 7:
+			threshold = 7
+		case days <= 14:
+			threshold = 14
+		}
+		company := item.company
+		if company == "" {
+			company = fmt.Sprintf("company #%d", item.companyID)
+		}
+		headline := fmt.Sprintf("TLS certificate expires in %d days (%d asset(s))", days, item.count)
+		if item.count == 1 && item.sampleAsset != "" {
+			headline = fmt.Sprintf("TLS certificate for %s expires in %d days", item.sampleAsset, days)
+		}
+		summary := fmt.Sprintf("Company: %s · Issuer: %s · Expires: %s UTC",
+			company, nonEmpty(item.issuer, "-"), item.notAfter.UTC().Format("2006-01-02"))
+		if strings.TrimSpace(item.subject) != "" {
+			summary += " · Subject: " + strings.TrimSpace(item.subject)
+		}
+		snap := notify.Snapshot{
+			Kind:        notify.EventAssetCertExpiry,
+			Headline:    headline,
+			Summary:     summary,
+			DetailURL:   base + "/function/assets?plane=external",
+			CompanyName: company,
+		}
+		dedupe := fmt.Sprintf("cert-expiry:%d:%s:%d", item.companyID, item.fingerprint, threshold)
+		if _, _, err := m.s.m.pg.AddNotificationEventDeduped(ctx, notify.EventAssetCertExpiry, 0, snap, dedupe); err != nil {
+			log.Printf("[change-monitor] cert expiry notify company=%d: %v", item.companyID, err)
 		}
 	}
 }

@@ -223,6 +223,7 @@ type MaintenanceSchedule struct {
 	NodePlacement       string     `json:"node_placement"`
 	PinnedNodeID        *int64     `json:"pinned_node_id,omitempty"`
 	AllowRemoteOverflow bool       `json:"allow_remote_overflow"`
+	RecheckDays         int        `json:"recheck_days"`
 	NextRunAt           *time.Time `json:"next_run_at,omitempty"`
 	LastRunAt           *time.Time `json:"last_run_at,omitempty"`
 	LastStatus          string     `json:"last_status"`

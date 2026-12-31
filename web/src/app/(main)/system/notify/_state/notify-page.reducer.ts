@@ -85,6 +85,7 @@ function formFromChannel(ch: NotificationChannel): ChannelForm {
     onRiskChange: f.on_risk_change ?? false,
     onSourceHealth: f.on_source_health ?? false,
     onAssetStale: f.on_asset_stale ?? false,
+    onAssetCertExpiry: f.on_asset_cert_expiry ?? false,
   };
 }
 

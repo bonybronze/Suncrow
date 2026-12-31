@@ -3243,6 +3243,7 @@ export interface NotificationFilter {
   on_risk_change?: boolean; // whether to also receive risk triage / evidence transitions
   on_source_health?: boolean; // whether to also receive collection source health alerts
   on_asset_stale?: boolean; // whether to also receive daily stale asset summaries
+  on_asset_cert_expiry?: boolean; // whether to also receive TLS certificate expiry alerts
 }
 
 // NotificationChannel is one channel instance. config fields vary by kind, and
@@ -5270,6 +5271,7 @@ export interface ScanMaintenanceSchedule {
   node_placement: "local_only" | "local_first" | "auto" | "remote_optimized" | "pinned" | string;
   pinned_node_id?: number;
   allow_remote_overflow: boolean;
+  recheck_days: number;
   next_run_at?: string;
   last_run_at?: string;
   last_status: "" | "ok" | "failed";

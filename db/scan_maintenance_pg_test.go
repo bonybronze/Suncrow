@@ -136,3 +136,60 @@ WHERE key=$1`, item.Key, item.Enabled, item.CronExpr, item.Timezone, item.NextRu
 		t.Fatalf("recorded run = %+v", recorded)
 	}
 }
+
+func TestScanMaintenanceRecheckDaysValidation(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	store := d.Scans()
+
+	refresh, err := store.GetScanMaintenanceSchedule(scan.MaintenanceKeyAssetRefresh)
+	if err != nil {
+		t.Fatalf("seeded asset-refresh schedule: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`UPDATE scan_maintenance_schedules
+SET enabled=$2, cron_expr=$3, timezone=$4, next_run_at=$5,
+    node_placement=$6, pinned_node_id=$7, allow_remote_overflow=$8, recheck_days=$9
+WHERE key=$1`, refresh.Key, refresh.Enabled, refresh.CronExpr, refresh.Timezone, refresh.NextRunAt,
+			refresh.NodePlacement, refresh.PinnedNodeID, refresh.AllowRemoteOverflow, refresh.RecheckDays)
+	})
+
+	days := 7
+	updated, err := store.UpdateScanMaintenanceSchedule(refresh.Key, UpdateScanMaintenanceReq{
+		RecheckDays: &days, UpdatedBy: "test",
+	})
+	if err != nil {
+		t.Fatalf("set recheck_days: %v", err)
+	}
+	if updated.RecheckDays != 7 {
+		t.Fatalf("recheck_days = %d, want 7", updated.RecheckDays)
+	}
+	for _, bad := range []int{-1, 366} {
+		value := bad
+		if _, err := store.UpdateScanMaintenanceSchedule(refresh.Key, UpdateScanMaintenanceReq{
+			RecheckDays: &value, UpdatedBy: "test",
+		}); err == nil {
+			t.Fatalf("recheck_days=%d was accepted", bad)
+		}
+	}
+	zero := 0
+	updated, err = store.UpdateScanMaintenanceSchedule(refresh.Key, UpdateScanMaintenanceReq{
+		RecheckDays: &zero, UpdatedBy: "test",
+	})
+	if err != nil || updated.RecheckDays != 0 {
+		t.Fatalf("disable recheck_days: updated=%+v err=%v", updated, err)
+	}
+
+	shot, err := store.GetScanMaintenanceSchedule(scan.MaintenanceKeyAutoScreenshot)
+	if err != nil {
+		t.Fatalf("seeded screenshot schedule: %v", err)
+	}
+	if _, err := store.UpdateScanMaintenanceSchedule(shot.Key, UpdateScanMaintenanceReq{
+		RecheckDays: &days, UpdatedBy: "test",
+	}); err == nil {
+		t.Fatal("recheck_days on auto-screenshot was accepted")
+	}
+}

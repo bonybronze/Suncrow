@@ -127,6 +127,19 @@ func TestMatchAssetSourceFailedOptIn(t *testing.T) {
 	}
 }
 
+func TestMatchAssetCertExpiryOptIn(t *testing.T) {
+	ev := Snapshot{Kind: EventAssetCertExpiry}
+	if Match(Filter{}, ev) {
+		t.Fatal("certificate expiry alerts must be opt-in")
+	}
+	if !Match(Filter{OnAssetCertExpiry: true}, ev) {
+		t.Fatal("opted-in channel should receive certificate expiry alerts")
+	}
+	if Match(Filter{OnAssetStale: true}, ev) {
+		t.Fatal("stale asset opt-in must not imply certificate expiry opt-in")
+	}
+}
+
 func TestMatchScopeRestrictions(t *testing.T) {
 	ev := Snapshot{
 		Kind:      EventFindingCreated,

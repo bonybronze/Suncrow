@@ -178,6 +178,7 @@ export default function NotifyPage() {
       on_risk_change: form.onRiskChange,
       on_source_health: form.onSourceHealth,
       on_asset_stale: form.onAssetStale,
+      on_asset_cert_expiry: form.onAssetCertExpiry,
     };
   }
 
@@ -749,6 +750,14 @@ export default function NotifyPage() {
                       aria-label={t("Include stale asset summaries")}
                     />
                     {t("Also push a daily stale-asset summary per company and plane (realtime mode only)")}
+                  </div>
+                  <div className="flex items-center gap-2 text-sm">
+                    <Switch
+                      checked={form.onAssetCertExpiry}
+                      onCheckedChange={(v) => setF({ onAssetCertExpiry: v })}
+                      aria-label={t("Include TLS certificate expiry alerts")}
+                    />
+                    {t("Also push alerts when TLS certificates expire within 30 days (realtime mode only)")}
                   </div>
                 </div>
               </div>
