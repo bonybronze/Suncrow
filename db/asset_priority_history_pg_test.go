@@ -139,6 +139,13 @@ func TestPruneAssetEntryScoreHistoryKeepsNewestPerScore(t *testing.T) {
 	if staleKept != 0 {
 		t.Fatalf("prune kept %d rows older than the newest window", staleKept)
 	}
+	stats, err := store.AssetEntryScoreHistoryStats(context.Background(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.MaxPerScore > 3 || stats.ScoresOverLimit != 0 || stats.Total < int64(after) {
+		t.Fatalf("history stats after prune = %+v, want max <= 3 and no oversized score", stats)
+	}
 	// Snapshots stay immutable in place.
 	if _, err := d.Exec(`UPDATE asset_entry_score_history SET trigger_reason='rewritten' WHERE history_id=$1`, minKept); err == nil {
 		t.Fatalf("UPDATE on score history unexpectedly succeeded")

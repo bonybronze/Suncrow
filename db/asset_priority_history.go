@@ -85,3 +85,32 @@ WHERE history_id IN (
 		}
 	}
 }
+
+// AssetEntryScoreHistoryStats summarizes the retention state of the score
+// history table so the worker can log it for monitoring.
+type AssetEntryScoreHistoryStats struct {
+	Total           int64
+	MaxPerScore     int64
+	ScoresOverLimit int64
+}
+
+// AssetEntryScoreHistoryStats reports how many snapshots the history table
+// holds and whether any score still exceeds the retention limit.
+func (s *AssetStore) AssetEntryScoreHistoryStats(ctx context.Context, retentionLimit int) (*AssetEntryScoreHistoryStats, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("asset score store is unavailable")
+	}
+	if retentionLimit < 1 {
+		retentionLimit = AssetEntryScoreHistoryRetentionPerScore
+	}
+	out := &AssetEntryScoreHistoryStats{}
+	err := s.db.QueryRowContext(ctx, `
+SELECT COALESCE(sum(c), 0), COALESCE(max(c), 0),
+       COALESCE(count(*) FILTER (WHERE c > $1), 0)
+FROM (SELECT score_id, count(*) AS c FROM asset_entry_score_history GROUP BY score_id) ranked`, retentionLimit).
+		Scan(&out.Total, &out.MaxPerScore, &out.ScoresOverLimit)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

@@ -88,15 +88,26 @@ func (s *Server) pruneAssetPriorityHistoryOnce(ctx context.Context) {
 	if as == nil {
 		return
 	}
-	pruned, err := as.PruneAssetEntryScoreHistory(ctx, db.AssetEntryScoreHistoryRetentionPerScore, 5000)
+	retention := db.AssetEntryScoreHistoryRetentionPerScore
+	pruned, err := as.PruneAssetEntryScoreHistory(ctx, retention, 5000)
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("[asset-priority] history retention: %v", err)
+			log.Printf("[asset-priority] history retention: prune failed: %v", err)
 		}
 		return
 	}
-	if pruned > 0 {
-		log.Printf("[asset-priority] pruned %d score history snapshot(s) beyond %d per score", pruned, db.AssetEntryScoreHistoryRetentionPerScore)
+	stats, err := as.AssetEntryScoreHistoryStats(ctx, retention)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("[asset-priority] history retention: stats failed: %v", err)
+		}
+		return
+	}
+	log.Printf("[asset-priority] history retention: %d row(s), max %d per score (limit %d), pruned %d",
+		stats.Total, stats.MaxPerScore, retention, pruned)
+	if stats.ScoresOverLimit > 0 {
+		log.Printf("[asset-priority] history retention warning: %d score(s) exceed %d snapshots (max %d)",
+			stats.ScoresOverLimit, retention, stats.MaxPerScore)
 	}
 }
 
