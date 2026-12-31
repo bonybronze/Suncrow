@@ -68,10 +68,21 @@ func (s *Server) riskCalendar(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "finding_offset must be a non-negative integer")
 		return
 	}
+	industry, err := riskCalendarBoolParam(q.Get("industry"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "industry must be 0 or 1")
+		return
+	}
+	industryDays, err := riskCalendarIndustryDaysParam(q.Get("industry_days"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "industry_days must be one of 0, 30, 90, 180")
+		return
+	}
 	resp, err := pg.RiskCalendar().CalendarV1(r.Context(), companyID, month, day, db.RiskCalendarOptions{
 		Today: today, Loc: loc, Timezone: loc.String(), AsOf: now.Format(time.RFC3339),
 		DueSoonDays: 7, EventLimit: eventLimit, EventOffset: eventOffset,
 		FindingLimit: findingLimit, FindingOffset: findingOffset,
+		Industry: industry, IndustryDays: industryDays,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -112,6 +123,36 @@ func riskCalendarOffsetParam(raw string) (int, error) {
 		return 0, fmt.Errorf("invalid offset")
 	}
 	return value, nil
+}
+
+func riskCalendarBoolParam(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "0", "false":
+		return false, nil
+	case "1", "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid boolean")
+	}
+}
+
+// riskCalendarIndustryDaysParam validates the industry-feed window. Zero means
+// all history; otherwise only the four presets from the design are accepted.
+func riskCalendarIndustryDaysParam(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 90, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid window")
+	}
+	switch value {
+	case 0, 30, 90, 180:
+		return value, nil
+	default:
+		return 0, fmt.Errorf("invalid window")
+	}
 }
 
 // syncRiskCalendarNow queues one manual intelligence refresh. A sync can take

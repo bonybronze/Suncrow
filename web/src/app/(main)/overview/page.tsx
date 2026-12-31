@@ -480,7 +480,7 @@ export default function DashboardPage() {
       return { key, row: byDate.get(key) };
     });
   }, [riskCal]);
-  const riskMaxIntel = React.useMemo(() => Math.max(1, ...riskWeek.map(({ row }) => row?.intel ?? 0)), [riskWeek]);
+  const riskMaxIntel = React.useMemo(() => Math.max(1, ...riskWeek.map(({ row }) => row?.affected ?? 0)), [riskWeek]);
   const scanJobCounts = React.useMemo(() => {
     const counts: Record<string, number> = {};
     for (const job of ops.scanJobs) counts[job.status] = (counts[job.status] ?? 0) + 1;
@@ -945,7 +945,7 @@ export default function DashboardPage() {
         </Card>
       </div>
 
-      {/* ── Risk calendar: external intel + internal findings by day ── */}
+      {/* ── Risk calendar: our exposure + internal findings by day ── */}
       <Card className="flex flex-col p-4">
         <SectionTitle
           icon={RadarIcon}
@@ -953,7 +953,7 @@ export default function DashboardPage() {
             <span className="flex items-center gap-1">
               {t("Last 7 days")}
               <span className="ml-0.5 size-1 rounded-full bg-rose-500/80" />
-              <span className="text-[10px]">KEV</span>
+              <span className="text-[10px]">{t("CISA due")}</span>
             </span>
           }
         >
@@ -962,17 +962,18 @@ export default function DashboardPage() {
         <div className="flex flex-col gap-3 xl:flex-row xl:items-stretch">
           <div className="grid flex-1 grid-cols-7 gap-1.5">
             {riskWeek.map(({ key, row }) => {
-              const intel = row?.intel ?? 0;
+              const exposed = row?.affected ?? 0;
+              const leads = row?.leads ?? 0;
               const kev = row?.kev ?? 0;
-              const ratio = intel / riskMaxIntel;
+              const ratio = exposed / riskMaxIntel;
               const isToday = key === riskWeek[6]?.key;
               const date = new Date(`${key}T00:00:00`);
               return (
                 <div
                   key={key}
-                  title={`${key} · ${intel} · KEV ${kev} · ${t("Affected assets")} ${row?.affected ?? 0} · ${t(
-                    "New findings",
-                  )} ${row?.findings ?? 0}`}
+                  title={`${key} · ${t("Confirmed affected")} ${exposed} · ${t("Version to verify")} ${leads} · ${t(
+                    "CISA due date",
+                  )} ${kev} · ${t("New findings")} ${row?.findings ?? 0}`}
                   className={cn(
                     "flex min-h-20 min-w-0 flex-col gap-1 rounded-lg border px-1.5 py-1.5",
                     isToday
@@ -997,13 +998,18 @@ export default function DashboardPage() {
                     {kev > 0 && <span className="size-1 shrink-0 rounded-full bg-rose-500" />}
                   </div>
                   <div className="flex items-baseline justify-center gap-1">
-                    <span className="font-semibold text-[16px] leading-none tabular-nums">{intel}</span>
-                    <span className="hidden text-[8px] font-medium text-muted-foreground sm:inline">CVE</span>
+                    <span className="font-semibold text-[16px] leading-none tabular-nums">{exposed}</span>
+                    <span className="hidden text-[8px] font-medium text-muted-foreground sm:inline">{t("Assets")}</span>
                   </div>
+                  {leads > 0 ? (
+                    <span className="text-center text-[8px] font-medium leading-none text-amber-500">
+                      {t("To verify")} {leads}
+                    </span>
+                  ) : null}
                   <span className="mt-auto h-1 overflow-hidden rounded-full bg-muted">
                     <span
                       className={cn("block h-full rounded-full", isToday ? "bg-primary" : "bg-primary/55")}
-                      style={{ width: `${Math.max(intel > 0 ? 8 : 0, Math.round(ratio * 100))}%` }}
+                      style={{ width: `${Math.max(exposed > 0 ? 8 : 0, Math.round(ratio * 100))}%` }}
                     />
                   </span>
                 </div>
@@ -1012,8 +1018,8 @@ export default function DashboardPage() {
           </div>
 
           <div className="grid grid-cols-3 gap-1 rounded-lg border border-border/55 bg-muted/[0.12] px-2 py-1 xl:w-60 xl:grid-cols-1 xl:divide-y xl:divide-border/50 xl:gap-0">
-            <RiskMiniStat dot="bg-sky-500" label={t("Today's intel")} value={riskCal?.totals.intel ?? 0} />
-            <RiskMiniStat dot="bg-amber-500" label={t("Affected assets")} value={riskCal?.totals.affected ?? 0} />
+            <RiskMiniStat dot="bg-rose-500" label={t("Confirmed affected")} value={riskCal?.totals.affected ?? 0} />
+            <RiskMiniStat dot="bg-amber-500" label={t("Version to verify")} value={riskCal?.totals.leads ?? 0} />
             <RiskMiniStat dot="bg-emerald-500" label={t("New findings")} value={riskCal?.totals.findings ?? 0} />
           </div>
         </div>
@@ -1022,11 +1028,11 @@ export default function DashboardPage() {
           <span className="flex items-center gap-1.5 text-muted-foreground">
             <ClockIcon className="size-3.5 text-rose-500/80" />
             {riskCal?.upcoming[0]
-              ? t("{count} KEV deadlines by {date}", {
+              ? t("{count} in-scope CISA due dates by {date}", {
                   count: riskCal.upcoming[0].kev,
                   date: riskCal.upcoming[0].date.slice(5),
                 })
-              : t("No KEV deadlines in the next 14 days")}
+              : t("No in-scope CISA due dates in the next 14 days")}
           </span>
           <Link
             href="/scan/risk-calendar"

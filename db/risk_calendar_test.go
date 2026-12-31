@@ -236,7 +236,10 @@ FROM risk_intel_cves WHERE cve_id = $1`, cveID).
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Totals.Intel != 1 || resp.Totals.Affected != 1 || len(resp.Events) != 1 {
+	// The default calendar is exposure scope: the CVE shows up because it
+	// entered exposure today (first_matched_at), not because of its disclosure
+	// date. Industry counters stay empty.
+	if resp.Totals.Intel != 0 || resp.Totals.Confirmed != 1 || resp.Totals.Affected != 1 || len(resp.Events) != 1 {
 		t.Fatalf("CalendarV1 totals/events = %+v / %+v", resp.Totals, resp.Events)
 	}
 	if resp.Events[0].AffectedAssets != 1 || len(resp.Events[0].Assets) != 1 || !resp.Events[0].Matched {
@@ -255,7 +258,8 @@ FROM risk_intel_cves WHERE cve_id = $1`, cveID).
 		asset.PageTitle != "Risk match portal" {
 		t.Fatalf("CalendarV1 asset metadata = %+v", asset)
 	}
-	if resp.CISADueSoon.Count != 1 || resp.CISADueSoon.AffectedAssets != 1 {
+	if resp.CISADueSoon.Count != 1 || resp.CISADueSoon.AffectedAssets != 1 ||
+		resp.CISADueSoon.ConfirmedCount != 1 || resp.CISADueSoon.LeadCount != 0 {
 		t.Fatalf("due summary = %+v", resp.CISADueSoon)
 	}
 
@@ -356,6 +360,7 @@ SELECT id FROM asset_refs WHERE plane = 'external' AND local_id = $1`, assetID).
 	opts := RiskCalendarOptions{
 		Today: today, Loc: time.UTC, Timezone: "UTC", AsOf: now.Format(time.RFC3339),
 		DueSoonDays: 7, EventLimit: 2, FindingLimit: 20,
+		Industry: true, IndustryDays: 0,
 	}
 	first, err := store.CalendarV1(ctx, 0, today, today, opts)
 	if err != nil {

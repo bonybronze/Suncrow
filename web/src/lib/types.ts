@@ -5265,6 +5265,8 @@ export interface RiskCalendarDay {
   intel: number;
   kev: number;
   affected: number;
+  confirmed?: number;
+  leads?: number;
   findings: number;
 }
 
@@ -5296,9 +5298,20 @@ export interface RiskCalendarEvent {
   epss_percentile: number | null;
   epss_checked_at: string;
   matched: boolean;
+  lead?: boolean;
+  lead_assets?: number;
   match_reasons: string[];
-  priority: "cisa_due_passed" | "cisa_due_within_7d" | "matched_kev" | "matched_intel" | "unmatched_activity";
-  date_roles: ("disclosed" | "kev_added" | "cisa_due")[];
+  priority:
+    | "cisa_due_passed"
+    | "cisa_due_within_7d"
+    | "matched_kev"
+    | "matched_intel"
+    | "lead_kev_passed"
+    | "lead_kev_due_soon"
+    | "lead_kev"
+    | "lead_version_pending"
+    | "unmatched_activity";
+  date_roles: ("disclosed" | "kev_added" | "cisa_due" | "exposed")[];
   disclosed_at: string;
   kev_added_at: string;
   kev_due_at: string;
@@ -5337,14 +5350,24 @@ export interface RiskCalendarResponse {
   as_of: string;
   timezone: string;
   due_soon_days: number;
-  cisa_due_passed: { count: number; affected_assets: number };
-  cisa_due_in_7d: { count: number; affected_assets: number };
+  industry?: boolean;
+  industry_days?: number;
+  industry_since?: string;
+  cisa_due_passed: { count: number; affected_assets: number; confirmed_count?: number; lead_count?: number };
+  cisa_due_in_7d: { count: number; affected_assets: number; confirmed_count?: number; lead_count?: number };
   days: RiskCalendarDay[];
   distribution: Record<string, number>;
   events: RiskCalendarEvent[];
   findings: RiskCalendarFinding[];
   upcoming: RiskCalendarUpcoming[];
-  totals: { intel: number; kev: number; affected: number; findings: number };
+  totals: {
+    intel: number;
+    kev: number;
+    affected: number;
+    confirmed?: number;
+    leads?: number;
+    findings: number;
+  };
   sync: {
     last_sync_at: string;
     last_error: string;
@@ -5358,6 +5381,76 @@ export interface RiskCalendarResponse {
   finding_offset: number;
   finding_limit: number;
   finding_has_more: boolean;
+}
+
+export interface RiskExposureCounts {
+  cves: number;
+  assets: number;
+  rows: number;
+}
+
+export interface RiskLeadGroup {
+  product_key: string;
+  product_name: string;
+  assets: number;
+  cves: number;
+  leads: number;
+  confirmed_presence_assets: number;
+  oldest_first_seen: string;
+}
+
+export interface RiskExposureOverview {
+  company_id: number;
+  coverage: {
+    external_assets: number;
+    with_technologies: number;
+    with_structured: number;
+    with_components: number;
+    with_known_version: number;
+    mapped_to_rule_products: number;
+    mapped_with_known_version: number;
+    rule_cves: number;
+    rules_available: boolean;
+  };
+  summary: {
+    confirmed: RiskExposureCounts;
+    leads: RiskExposureCounts;
+    lead_groups: RiskLeadGroup[];
+    overdue_kev: { confirmed_cves: number; lead_cves: number };
+    processed_matches: number;
+    linked_finding_matches: number;
+  };
+}
+
+export interface RiskLead {
+  id: number;
+  cve_id: string;
+  title: string;
+  severity: string;
+  cvss: number;
+  kev: boolean;
+  kev_due_at: string;
+  asset_ref_id: number;
+  asset_name: string;
+  asset_url: string;
+  company_id: number;
+  company_name: string;
+  product_key: string;
+  product_name: string;
+  vendor: string;
+  reason: "version_missing" | "version_conflict" | string;
+  version_state: string;
+  presence_state: "unverified" | "confirmed" | string;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface RiskLeadPage {
+  leads: RiskLead[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
 }
 
 export type RiskTriageState = "pending_review" | "in_review" | "ignored" | "closed";

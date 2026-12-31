@@ -135,6 +135,7 @@ type RiskReviewFindingFact struct {
 
 type RiskReviewEvidenceFact struct {
 	Kind       string
+	SourceKind string
 	ID         int64
 	Conclusion string
 }
@@ -215,7 +216,6 @@ func (f RiskReviewFacts) Digest() string {
 	}
 	type evidence struct {
 		Kind       string `json:"kind"`
-		ID         int64  `json:"id"`
 		Conclusion string `json:"conclusion"`
 	}
 	findings := make([]finding, 0, len(f.LinkedFindings))
@@ -225,16 +225,28 @@ func (f RiskReviewFacts) Digest() string {
 	}
 	sort.Slice(findings, func(i, j int) bool { return findings[i].ID < findings[j].ID })
 	evidenceItems := make([]evidence, 0, len(f.RecentEvidence))
+	seenEvidence := map[string]bool{}
 	for _, item := range f.RecentEvidence {
-		evidenceItems = append(evidenceItems, evidence{
-			Kind: item.Kind, ID: item.ID, Conclusion: riskTruncateRunes(strings.TrimSpace(item.Conclusion), 200),
-		})
+		// Verification runs write their conclusions back as observations.
+		// Those conclusions are display evidence, not a new business fact:
+		// feeding them into the digest made every verification supersede the
+		// suggestion that requested it and requeue the next one forever.
+		if item.SourceKind == RiskVerificationSourceKind {
+			continue
+		}
+		conclusion := riskTruncateRunes(strings.TrimSpace(item.Conclusion), 200)
+		key := item.Kind + "\x00" + conclusion
+		if seenEvidence[key] {
+			continue
+		}
+		seenEvidence[key] = true
+		evidenceItems = append(evidenceItems, evidence{Kind: item.Kind, Conclusion: conclusion})
 	}
 	sort.Slice(evidenceItems, func(i, j int) bool {
 		if evidenceItems[i].Kind != evidenceItems[j].Kind {
 			return evidenceItems[i].Kind < evidenceItems[j].Kind
 		}
-		return evidenceItems[i].ID < evidenceItems[j].ID
+		return evidenceItems[i].Conclusion < evidenceItems[j].Conclusion
 	})
 	payload := struct {
 		Version             string     `json:"v"`
@@ -270,7 +282,7 @@ func (f RiskReviewFacts) Digest() string {
 		Findings            []finding  `json:"linked_findings"`
 		Evidence            []evidence `json:"recent_evidence"`
 	}{
-		Version: "v1", CVEID: f.CVEID, MatchReasons: sortedCopy(f.MatchReasons),
+		Version: "v2", CVEID: f.CVEID, MatchReasons: sortedCopy(f.MatchReasons),
 		MatcherVersion: f.MatcherVersion, Active: f.Active,
 		EvidenceLevel: f.EvidenceLevel, ExploitabilityState: f.ExploitabilityState,
 		Title: f.CVETitle, Description: riskTruncateRunes(f.CVEDescription, 1200),
@@ -286,7 +298,7 @@ func (f RiskReviewFacts) Digest() string {
 	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256(append([]byte("risk-review-facts:v1|"), raw...))
+	sum := sha256.Sum256(append([]byte("risk-review-facts:v2|"), raw...))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -432,9 +444,10 @@ ORDER BY l.match_id, f.id`, int64Array(matchIDs))
 
 	evidenceByRef := map[int64][]RiskReviewEvidenceFact{}
 	obsRows, err := q.QueryContext(ctx, `
-SELECT asset_ref_id, id, COALESCE(NULLIF(evidence->>'summary', ''), NULLIF(evidence->>'outcome', ''), method)
+SELECT asset_ref_id, id, source_kind,
+       COALESCE(NULLIF(evidence->>'summary', ''), NULLIF(evidence->>'outcome', ''), method)
 FROM (
-    SELECT o.asset_ref_id, o.id, o.method, o.evidence, o.last_seen,
+    SELECT o.asset_ref_id, o.id, o.method, o.source_kind, o.evidence, o.last_seen,
            ROW_NUMBER() OVER (PARTITION BY o.asset_ref_id ORDER BY o.last_seen DESC, o.id DESC) AS rn
     FROM asset_observations o
     WHERE o.asset_ref_id = ANY($1::bigint[])
@@ -447,7 +460,7 @@ ORDER BY asset_ref_id, id`, int64Array(refs))
 	for obsRows.Next() {
 		var refID int64
 		var item RiskReviewEvidenceFact
-		if err := obsRows.Scan(&refID, &item.ID, &item.Conclusion); err != nil {
+		if err := obsRows.Scan(&refID, &item.ID, &item.SourceKind, &item.Conclusion); err != nil {
 			obsRows.Close()
 			return nil, err
 		}

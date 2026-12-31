@@ -155,7 +155,7 @@ func (s *Server) createRiskVerification(w http.ResponseWriter, r *http.Request) 
 	}
 	req, created, err := s.createRiskVerificationInternal(
 		r.Context(), cfg, facts[0], suggestionID, riskPrincipalID(s, r), mode, checks,
-		strings.TrimSpace(r.Header.Get("Idempotency-Key")),
+		strings.TrimSpace(r.Header.Get("Idempotency-Key")), "",
 	)
 	if err != nil {
 		riskWriteDBError(w, err)
@@ -183,6 +183,7 @@ func containsRiskVerifyCheck(checks []string, target string) bool {
 func (s *Server) createRiskVerificationInternal(
 	ctx context.Context, cfg riskReviewConfig, facts db.RiskReviewFacts,
 	suggestionID, requestedBy *int64, mode string, checks []string, idempotencyKey string,
+	factFingerprint string,
 ) (*db.RiskVerificationRequest, bool, error) {
 	store := s.m.PG().RiskCalendar()
 	// Reuse an existing queued/running request for the same match before
@@ -196,7 +197,7 @@ func (s *Server) createRiskVerificationInternal(
 	}
 	req, created, err := store.CreateRiskVerificationRequestWithResult(ctx, db.RiskVerificationRequestInput{
 		MatchID: facts.MatchID, SuggestionID: suggestionID, RequestedBy: requestedBy,
-		Mode: mode, Checks: checks, IdempotencyKey: idempotencyKey,
+		Mode: mode, Checks: checks, FactFingerprint: factFingerprint, IdempotencyKey: idempotencyKey,
 		Deadline: time.Now().UTC().Add(cfg.verifyDeadline), MaxQueued: cfg.verifyMaxQueued,
 	})
 	if err != nil {
@@ -253,10 +254,25 @@ func (s *Server) runRiskAutoVerifications(ctx context.Context, cfg riskReviewCon
 		if !allowed {
 			continue
 		}
+		facts := factsList[0]
+		checks := riskAutoVerificationChecksForFacts(candidate.VerificationPlan, facts)
+		if len(checks) == 0 {
+			continue
+		}
+		fingerprint := riskVerificationFactFingerprint(facts, "detect_only", checks)
+		if fingerprint != "" {
+			existingAuto, err := store.FindAutoRiskVerificationRequest(ctx, candidate.MatchID, "detect_only", fingerprint)
+			if err != nil {
+				return err
+			}
+			if existingAuto != nil {
+				continue
+			}
+		}
 		suggestionID := candidate.SuggestionID
 		req, created, err := s.createRiskVerificationInternal(
-			ctx, cfg, factsList[0], &suggestionID, nil, "detect_only",
-			riskAutoVerificationChecks(candidate.VerificationPlan), "",
+			ctx, cfg, facts, &suggestionID, nil, "detect_only",
+			checks, "", fingerprint,
 		)
 		if errors.Is(err, db.ErrRiskVerificationLimit) {
 			break

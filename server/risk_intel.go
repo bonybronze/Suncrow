@@ -29,7 +29,7 @@ const (
 	nvdDetailBatchSize = 100
 	nvdEnrichLimit     = 1000
 	epssChunk          = 100
-	riskMatcherVersion = "risk-matcher-v4"
+	riskMatcherVersion = "risk-matcher-v5"
 )
 
 var riskIntelSyncMu sync.Mutex
@@ -285,8 +285,8 @@ func (s *Server) syncRiskIntel(ctx context.Context) error {
 				continue
 			}
 		}
-		matches := idx.match(m.Vendor, m.Product, m.CPEs, m.MatchRules)
-		if err := store.ReplaceRiskCVEMatches(ctx, id, riskMatcherVersion, matches); err != nil {
+		matches, leads := idx.matchIntel(m.Vendor, m.Product, m.CPEs, m.MatchRules)
+		if err := store.ReplaceRiskCVEIntel(ctx, id, riskMatcherVersion, matches, leads); err != nil {
 			record(&matchProblem, "match: "+err.Error())
 			matchFailed = true
 			break
@@ -690,6 +690,8 @@ type riskMatchIndex struct {
 	fieldByToken       map[string][]riskAssetRef
 	fieldsByRef        map[int64][][]string
 	assetByRef         map[int64]db.RiskIntelAsset
+	componentsByRef    map[int64][]riskIntelComponent
+	refsByComponentKey map[string][]riskAssetRef
 }
 
 type riskCVEMatch struct {
@@ -913,6 +915,8 @@ func newRiskMatchIndex(assets []db.RiskIntelAsset) *riskMatchIndex {
 		fieldByToken:       map[string][]riskAssetRef{},
 		fieldsByRef:        map[int64][][]string{},
 		assetByRef:         map[int64]db.RiskIntelAsset{},
+		componentsByRef:    map[int64][]riskIntelComponent{},
+		refsByComponentKey: map[string][]riskAssetRef{},
 	}
 	for _, a := range assets {
 		refID := a.RefID
@@ -921,6 +925,16 @@ func newRiskMatchIndex(assets []db.RiskIntelAsset) *riskMatchIndex {
 		}
 		ref := riskAssetRef{id: a.ID, refID: refID, companyID: a.CompanyID, version: normVersion(a.Version)}
 		idx.assetByRef[refID] = a
+		components := riskIntelComponents(a)
+		idx.componentsByRef[refID] = components
+		seenComponentKey := map[string]bool{}
+		for _, comp := range components {
+			if comp.ProductKey == "" || seenComponentKey[comp.ProductKey] {
+				continue
+			}
+			seenComponentKey[comp.ProductKey] = true
+			idx.refsByComponentKey[comp.ProductKey] = append(idx.refsByComponentKey[comp.ProductKey], ref)
+		}
 		seenCPE := map[string]bool{}
 		seenCPEProduct := map[string]bool{}
 		for _, cpe := range a.CPEs {
@@ -1049,6 +1063,19 @@ func (idx *riskMatchIndex) match(vendor, product string, cpes []string, rules db
 	}
 	sortRiskMatches(matches)
 	return matches
+}
+
+// matchIntel is the sync entry point: it returns confirmed rule matches and
+// "version to verify" leads from the same three-valued evaluation. Legacy
+// CVEs without structured NVD rules keep the old match path and emit no leads.
+func (idx *riskMatchIndex) matchIntel(vendor, product string, cpes []string, rules db.RiskMatchRuleSet) ([]db.RiskIntelMatch, []db.RiskIntelLead) {
+	if rules.SchemaVersion > 0 {
+		if rules.SchemaVersion != riskMatchRulesSchemaVersion {
+			return []db.RiskIntelMatch{}, nil
+		}
+		return idx.matchRulesWithLeads(rules)
+	}
+	return idx.match(vendor, product, cpes, rules), nil
 }
 
 type riskMatchHit struct {

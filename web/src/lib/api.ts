@@ -201,9 +201,11 @@ import type {
   RiskCalendarResponse,
   RiskEvidenceLevel,
   RiskExploitabilityState,
+  RiskExposureOverview,
   RiskIntelFindingLink,
   RiskIntelMatchDetail,
   RiskIntelQueuePage,
+  RiskLeadPage,
   RiskReviewRun,
   RiskReviewSummary,
   RiskTriageState,
@@ -3847,6 +3849,8 @@ export const api = {
       eventLimit?: number;
       findingOffset?: number;
       findingLimit?: number;
+      industry?: boolean;
+      industryDays?: number;
     } = {},
   ) => {
     const q = new URLSearchParams();
@@ -3857,18 +3861,29 @@ export const api = {
     if (params.eventLimit) q.set("event_limit", String(params.eventLimit));
     if (params.findingOffset) q.set("finding_offset", String(params.findingOffset));
     if (params.findingLimit) q.set("finding_limit", String(params.findingLimit));
+    if (params.industry) q.set("industry", "1");
+    if (params.industryDays !== undefined) q.set("industry_days", String(params.industryDays));
     const suffix = q.size > 0 ? `?${q.toString()}` : "";
     return riskRead((signal) => get<RiskCalendarResponse>(`/scan/risk-calendar${suffix}`, { signal })).then((r) => ({
       ...r,
       today: r.today ?? r.day,
       as_of: r.as_of ?? "",
       timezone: r.timezone ?? "UTC",
+      industry: r.industry ?? false,
+      industry_days: r.industry_days ?? 0,
       days: arr(r.days),
       events: arr(r.events),
       findings: arr(r.findings),
       upcoming: arr(r.upcoming),
       distribution: r.distribution ?? {},
-      totals: r.totals ?? { intel: 0, kev: 0, affected: 0, findings: 0 },
+      totals: {
+        intel: r.totals?.intel ?? 0,
+        kev: r.totals?.kev ?? 0,
+        affected: r.totals?.affected ?? 0,
+        confirmed: r.totals?.confirmed ?? 0,
+        leads: r.totals?.leads ?? 0,
+        findings: r.totals?.findings ?? 0,
+      },
       sync: {
         last_sync_at: r.sync?.last_sync_at ?? "",
         last_error: r.sync?.last_error ?? "",
@@ -3889,6 +3904,28 @@ export const api = {
   },
   syncRiskCalendar: () =>
     post<{ started: boolean; last_sync_at: string; last_error: string }>("/scan/risk-calendar/sync"),
+  riskExposureOverview: (companyId?: number | null) => {
+    const suffix = companyId ? `?company_id=${companyId}` : "";
+    return get<RiskExposureOverview>(`/scan/risk/exposure-overview${suffix}`);
+  },
+  riskLeads: (
+    params: {
+      companyId?: number | null;
+      productKey?: string;
+      status?: "unverified" | "confirmed" | "";
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) => {
+    const q = new URLSearchParams();
+    if (params.companyId) q.set("company_id", String(params.companyId));
+    if (params.productKey) q.set("product_key", params.productKey);
+    if (params.status) q.set("status", params.status);
+    if (params.limit) q.set("limit", String(params.limit));
+    if (params.offset) q.set("offset", String(params.offset));
+    const suffix = q.size > 0 ? `?${q.toString()}` : "";
+    return get<RiskLeadPage>(`/scan/risk/leads${suffix}`);
+  },
   scanContent: (kind?: ScanContentKind) =>
     get<{ content: ScanContent[]; count: number }>(`/scan/content${kind ? `?kind=${kind}` : ""}`),
   scanContentCatalog: () => get<{ items: BuiltinScanContent[]; count: number }>("/scan/content/catalog"),

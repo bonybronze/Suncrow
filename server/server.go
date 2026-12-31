@@ -1186,6 +1186,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/scan/artifacts/{id}/download", perm.Operate, s.downloadScanArtifact)
 	s.handle(mux, "GET /api/scan/templates", perm.View, s.listScanTemplates)
 	s.handle(mux, "GET /api/scan/risk-calendar", perm.View, s.riskCalendar)
+	s.handle(mux, "GET /api/scan/risk/exposure-overview", perm.View, s.riskExposureOverview)
+	s.handle(mux, "GET /api/scan/risk/leads", perm.View, s.riskLeads)
 	s.handle(mux, "POST /api/scan/risk-calendar/sync", perm.Operate, s.syncRiskCalendarNow)
 	s.handle(mux, "GET /api/scan/risk/matches", perm.View, s.listRiskMatches)
 	s.handle(mux, "GET /api/scan/risk/matches/{id}", perm.View, s.getRiskMatch)

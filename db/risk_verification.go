@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -25,6 +27,7 @@ type RiskVerificationRequest struct {
 	RequestedBy       *int64   `json:"requested_by,omitempty"`
 	Mode              string   `json:"mode"`
 	Checks            []string `json:"checks"`
+	FactFingerprint   string   `json:"fact_fingerprint,omitempty"`
 	Status            string   `json:"status"`
 	TaskID            *int64   `json:"task_id,omitempty"`
 	ObservationID     *int64   `json:"observation_id,omitempty"`
@@ -43,13 +46,14 @@ type RiskVerificationRequest struct {
 }
 
 type RiskVerificationRequestInput struct {
-	MatchID        int64
-	SuggestionID   *int64
-	RequestedBy    *int64
-	Mode           string
-	Checks         []string
-	IdempotencyKey string
-	Deadline       time.Time
+	MatchID         int64
+	SuggestionID    *int64
+	RequestedBy     *int64
+	Mode            string
+	Checks          []string
+	FactFingerprint string
+	IdempotencyKey  string
+	Deadline        time.Time
 	// MaxQueued bounds the number of queued requests; concurrency is enforced
 	// by the dispatcher when it claims rows.
 	MaxQueued int
@@ -80,7 +84,8 @@ type RiskAutoVerificationCandidate struct {
 
 const riskVerificationSelect = `
 SELECT r.id, r.match_id, COALESCE(m.cve_id, ''), r.asset_ref_id, COALESCE(r.company_id, 0),
-       COALESCE(r.suggestion_id, 0), COALESCE(r.requested_by, 0), r.mode, r.checks::text, r.status,
+       COALESCE(r.suggestion_id, 0), COALESCE(r.requested_by, 0), r.mode, r.checks::text,
+       r.fact_fingerprint, r.status,
        COALESCE(r.task_id, 0), COALESCE(r.observation_id, 0), COALESCE(r.retest_id, 0),
        r.result, r.confirmation_level, r.conclusion_note, r.error_code, r.error,
        COALESCE(to_char(r.deadline_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
@@ -97,7 +102,7 @@ func scanRiskVerificationRequest(scanner interface{ Scan(dest ...any) error }) (
 	var checks string
 	var suggestionID, requestedBy, taskID, observationID, retestID, cancelledBy int64
 	if err := scanner.Scan(&out.ID, &out.MatchID, &out.CVEID, &out.AssetRefID, &out.CompanyID,
-		&suggestionID, &requestedBy, &out.Mode, &checks, &out.Status,
+		&suggestionID, &requestedBy, &out.Mode, &checks, &out.FactFingerprint, &out.Status,
 		&taskID, &observationID, &retestID, &out.Result, &out.ConfirmationLevel, &out.ConclusionNote,
 		&out.ErrorCode, &out.Error, &out.DeadlineAt, &out.CancelRequestedAt, &cancelledBy,
 		&out.CreatedAt, &out.StartedAt, &out.FinishedAt); err != nil {
@@ -143,6 +148,7 @@ func (s *RiskCalendarStore) CreateRiskVerificationRequestWithResult(ctx context.
 		return nil, false, ErrRiskReviewInvalidInput
 	}
 	in.IdempotencyKey = strings.TrimSpace(in.IdempotencyKey)
+	in.FactFingerprint = strings.TrimSpace(in.FactFingerprint)
 	if in.Checks == nil {
 		in.Checks = []string{}
 	}
@@ -224,6 +230,24 @@ ORDER BY r.id DESC LIMIT 1`, in.MatchID))
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
 	}
+	// Automatic verification is idempotent per stable fact baseline: the same
+	// match, fact fingerprint, mode and checks never queue a second request,
+	// even when the requesting suggestion was regenerated with a new id or
+	// the sweep runs again. Manual retries carry requested_by and bypass it.
+	if in.RequestedBy == nil && in.FactFingerprint != "" {
+		existing, err := scanRiskVerificationRequest(tx.QueryRowContext(ctx, riskVerificationSelect+`
+WHERE r.match_id = $1 AND r.fact_fingerprint = $2 AND r.mode = $3 AND r.requested_by IS NULL
+ORDER BY r.id DESC LIMIT 1`, in.MatchID, in.FactFingerprint, in.Mode))
+		if err == nil {
+			if err := tx.Commit(); err != nil {
+				return nil, false, err
+			}
+			return existing, false, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, false, err
+		}
+	}
 	if in.MaxQueued > 0 {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(7327745011)`); err != nil {
 			return nil, false, err
@@ -245,13 +269,24 @@ SELECT COUNT(*) FROM risk_verification_requests WHERE status = 'queued'`).Scan(&
 	err = tx.QueryRowContext(ctx, `
 INSERT INTO risk_verification_requests
     (match_id, asset_ref_id, company_id, suggestion_id, requested_by, idempotency_key,
-     mode, checks, status, deadline_at, deadline_window_seconds)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,'queued',$9,
-        CASE WHEN $9::timestamptz IS NULL THEN NULL
-             ELSE GREATEST(1, ROUND(EXTRACT(EPOCH FROM ($9::timestamptz - now())))::int) END)
+     mode, checks, fact_fingerprint, status, deadline_at, deadline_window_seconds)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,'queued',$10,
+        CASE WHEN $10::timestamptz IS NULL THEN NULL
+             ELSE GREATEST(1, ROUND(EXTRACT(EPOCH FROM ($10::timestamptz - now())))::int) END)
 RETURNING id`, in.MatchID, assetRefID, company, in.SuggestionID, in.RequestedBy, in.IdempotencyKey,
-		in.Mode, string(checksRaw), in.Deadline).Scan(&id)
+		in.Mode, string(checksRaw), in.FactFingerprint, in.Deadline).Scan(&id)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_risk_verification_fact_auto" {
+			_ = tx.Rollback()
+			existing, findErr := s.FindAutoRiskVerificationRequest(ctx, in.MatchID, in.Mode, in.FactFingerprint)
+			if findErr != nil {
+				return nil, false, findErr
+			}
+			if existing != nil {
+				return existing, false, nil
+			}
+		}
 		return nil, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1013,6 +1048,24 @@ func (s *RiskCalendarStore) RiskVerificationRequestStatus(ctx context.Context, r
 func (s *RiskCalendarStore) GetActiveRiskVerificationRequestByMatch(ctx context.Context, matchID int64) (*RiskVerificationRequest, error) {
 	req, err := scanRiskVerificationRequest(s.db.QueryRowContext(ctx, riskVerificationSelect+`
 WHERE r.match_id = $1 AND r.status IN ('queued', 'running') ORDER BY r.id DESC LIMIT 1`, matchID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return req, err
+}
+
+// FindAutoRiskVerificationRequest returns the automatic request already created
+// for one match + stable fact fingerprint + mode, regardless of its terminal
+// status. A nil result means the baseline has not been auto-verified yet.
+func (s *RiskCalendarStore) FindAutoRiskVerificationRequest(ctx context.Context, matchID int64, mode, fingerprint string) (*RiskVerificationRequest, error) {
+	mode = strings.TrimSpace(mode)
+	fingerprint = strings.TrimSpace(fingerprint)
+	if matchID <= 0 || mode == "" || fingerprint == "" {
+		return nil, nil
+	}
+	req, err := scanRiskVerificationRequest(s.db.QueryRowContext(ctx, riskVerificationSelect+`
+WHERE r.match_id = $1 AND r.fact_fingerprint = $2 AND r.mode = $3 AND r.requested_by IS NULL
+ORDER BY r.id DESC LIMIT 1`, matchID, fingerprint, mode))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

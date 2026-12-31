@@ -31,6 +31,25 @@ type RiskIntelMatch struct {
 	AssetID    int64
 	CompanyID  int64
 	Reasons    []string
+	// Evidence is the JSON document describing which asset component(s) and
+	// rule bounds satisfied the match. Empty means no structured evidence was
+	// recorded (rows written before component matching existed).
+	Evidence string
+}
+
+// RiskIntelLead is a derived "product present, version unverified" exposure.
+// It is not a vulnerability conclusion and is never written into
+// risk_intel_matches or the legacy matched_assets arrays.
+type RiskIntelLead struct {
+	AssetRefID   int64
+	AssetID      int64
+	CompanyID    int64
+	ProductKey   string
+	Vendor       string
+	ProductName  string
+	Reason       string
+	VersionState string
+	Evidence     string
 }
 
 // RiskCVEWrite is the upsert payload for one CVE.
@@ -52,11 +71,16 @@ type RiskCVEWrite struct {
 }
 
 type RiskCalendarDay struct {
-	Date     string `json:"date"`
-	Intel    int    `json:"intel"`
-	KEV      int    `json:"kev"`
-	Affected int    `json:"affected"`
-	Findings int    `json:"findings"`
+	Date string `json:"date"`
+	// Intel and KEV are industry-feed counts and are zero in the default
+	// exposure calendar. KEV in exposure mode is the number of in-scope CVEs
+	// whose CISA due date falls on the day.
+	Intel     int `json:"intel"`
+	KEV       int `json:"kev"`
+	Affected  int `json:"affected"`
+	Confirmed int `json:"confirmed"`
+	Leads     int `json:"leads"`
+	Findings  int `json:"findings"`
 }
 
 type RiskCalendarAsset struct {
@@ -95,6 +119,8 @@ type RiskCalendarEvent struct {
 	EPSSPercentile *float64            `json:"epss_percentile"`
 	EPSCheckedAt   string              `json:"epss_checked_at"`
 	Matched        bool                `json:"matched"`
+	Lead           bool                `json:"lead"`
+	LeadAssets     int                 `json:"lead_assets"`
 	MatchReasons   []string            `json:"match_reasons"`
 	Priority       string              `json:"priority"`
 	DateRoles      []string            `json:"date_roles"`
@@ -124,10 +150,12 @@ type RiskCalendarUpcoming struct {
 }
 
 type RiskCalendarTotals struct {
-	Intel    int `json:"intel"`
-	KEV      int `json:"kev"`
-	Affected int `json:"affected"`
-	Findings int `json:"findings"`
+	Intel     int `json:"intel"`
+	KEV       int `json:"kev"`
+	Affected  int `json:"affected"`
+	Confirmed int `json:"confirmed"`
+	Leads     int `json:"leads"`
+	Findings  int `json:"findings"`
 }
 
 type RiskCalendarSync struct {
@@ -145,6 +173,8 @@ type RiskCalendarSyncSource struct {
 type RiskCalendarDueSummary struct {
 	Count          int `json:"count"`
 	AffectedAssets int `json:"affected_assets"`
+	ConfirmedCount int `json:"confirmed_count"`
+	LeadCount      int `json:"lead_count"`
 }
 
 // RiskCVEFingerprint is the minimal payload needed to rematch a stored CVE
@@ -166,6 +196,9 @@ type RiskCalendarResponse struct {
 	AsOf           string                 `json:"as_of"`
 	Timezone       string                 `json:"timezone"`
 	DueSoonDays    int                    `json:"due_soon_days"`
+	Industry       bool                   `json:"industry"`
+	IndustryDays   int                    `json:"industry_days"`
+	IndustrySince  string                 `json:"industry_since,omitempty"`
 	CISADuePassed  RiskCalendarDueSummary `json:"cisa_due_passed"`
 	CISADueSoon    RiskCalendarDueSummary `json:"cisa_due_in_7d"`
 	Days           []RiskCalendarDay      `json:"days"`
@@ -300,10 +333,11 @@ func (s *RiskCalendarStore) ReplaceRiskCVEMatches(
 	}
 
 	type payload struct {
-		AssetRefID   int64    `json:"asset_ref_id"`
-		AssetID      int64    `json:"asset_id"`
-		CompanyID    int64    `json:"company_id"`
-		MatchReasons []string `json:"match_reasons"`
+		AssetRefID    int64           `json:"asset_ref_id"`
+		AssetID       int64           `json:"asset_id"`
+		CompanyID     int64           `json:"company_id"`
+		MatchReasons  []string        `json:"match_reasons"`
+		MatchEvidence json.RawMessage `json:"match_evidence,omitempty"`
 	}
 	byRef := make(map[int64]payload, len(matches))
 	for _, match := range matches {
@@ -316,13 +350,20 @@ func (s *RiskCalendarStore) ReplaceRiskCVEMatches(
 		}
 		if existing, ok := byRef[match.AssetRefID]; ok {
 			existing.MatchReasons = uniqueSortedStrings(append(existing.MatchReasons, reasons...))
+			if len(existing.MatchEvidence) == 0 && strings.TrimSpace(match.Evidence) != "" {
+				existing.MatchEvidence = json.RawMessage(match.Evidence)
+			}
 			byRef[match.AssetRefID] = existing
 			continue
 		}
-		byRef[match.AssetRefID] = payload{
+		item := payload{
 			AssetRefID: match.AssetRefID, AssetID: match.AssetID,
 			CompanyID: match.CompanyID, MatchReasons: reasons,
 		}
+		if evidence := strings.TrimSpace(match.Evidence); evidence != "" && json.Valid([]byte(evidence)) {
+			item.MatchEvidence = json.RawMessage(evidence)
+		}
+		byRef[match.AssetRefID] = item
 	}
 	normalized := make([]payload, 0, len(byRef))
 	for _, match := range byRef {
@@ -374,7 +415,7 @@ WHERE s.status = 'active'
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO risk_intel_matches
   (cve_id, asset_ref_id, active, match_reasons, matcher_version,
-   first_matched_at, last_matched_at, cleared_at)
+   match_evidence, first_matched_at, last_matched_at, cleared_at)
 SELECT $1,
        (expected->>'asset_ref_id')::bigint,
        TRUE,
@@ -384,6 +425,7 @@ SELECT $1,
            ORDER BY reason
        ),
        $3,
+       NULLIF(expected->>'match_evidence', '')::jsonb,
        now(),
        now(),
        NULL
@@ -391,14 +433,17 @@ FROM jsonb_array_elements($2::jsonb) expected
 ON CONFLICT (cve_id, asset_ref_id) DO UPDATE SET
   active = TRUE,
   cleared_at = NULL,
+  first_matched_at = CASE WHEN risk_intel_matches.active THEN risk_intel_matches.first_matched_at ELSE now() END,
   last_matched_at = now(),
   revision = risk_intel_matches.revision + CASE
     WHEN NOT risk_intel_matches.active
       OR risk_intel_matches.match_reasons IS DISTINCT FROM EXCLUDED.match_reasons
       OR risk_intel_matches.matcher_version IS DISTINCT FROM EXCLUDED.matcher_version
+      OR risk_intel_matches.match_evidence IS DISTINCT FROM EXCLUDED.match_evidence
     THEN 1 ELSE 0
   END,
   match_reasons = EXCLUDED.match_reasons,
+  match_evidence = EXCLUDED.match_evidence,
   matcher_version = EXCLUDED.matcher_version`, cveID, string(raw), matcherVersion); err != nil {
 		return err
 	}
@@ -415,6 +460,173 @@ SET matched_assets = COALESCE((
     ), '{}'::bigint[]),
     updated_at = now()
 WHERE cve_id = $1`, cveID, string(raw)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ReplaceRiskCVEIntel replaces both the confirmed match set and the derived
+// "version to verify" lead set for one CVE. Leads are rebuildable projections;
+// they never touch risk_intel_matches or matched_assets.
+func (s *RiskCalendarStore) ReplaceRiskCVEIntel(
+	ctx context.Context,
+	cveID, matcherVersion string,
+	matches []RiskIntelMatch,
+	leads []RiskIntelLead,
+) error {
+	if err := s.ReplaceRiskCVEMatches(ctx, cveID, matcherVersion, matches); err != nil {
+		return err
+	}
+	return s.ReplaceRiskCVELeads(ctx, cveID, matcherVersion, leads)
+}
+
+// ReplaceRiskCVELeads atomically replaces the complete active lead set for one
+// CVE. first_seen is preserved across recomputes and reset when a previously
+// cleared lead reappears (a new exposure window). Leads migrated from
+// historical confirmed_present matches inherit the original first_matched_at
+// and presence confirmation so existing verification evidence is not lost.
+func (s *RiskCalendarStore) ReplaceRiskCVELeads(
+	ctx context.Context,
+	cveID, matcherVersion string,
+	leads []RiskIntelLead,
+) error {
+	cveID = strings.TrimSpace(cveID)
+	matcherVersion = strings.TrimSpace(matcherVersion)
+	if cveID == "" || matcherVersion == "" {
+		return fmt.Errorf("cve id and matcher version are required")
+	}
+	if len(leads) == 0 {
+		// Most CVEs have no leads; avoid opening a transaction (and taking the
+		// CVE row lock a second time) when there is nothing to clear.
+		var active bool
+		if err := s.db.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM risk_intel_leads WHERE cve_id = $1 AND active)`, cveID).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			return nil
+		}
+	}
+	type payload struct {
+		AssetRefID   int64           `json:"asset_ref_id"`
+		AssetID      int64           `json:"asset_id"`
+		CompanyID    int64           `json:"company_id"`
+		ProductKey   string          `json:"product_key"`
+		Vendor       string          `json:"vendor"`
+		ProductName  string          `json:"product_name"`
+		Reason       string          `json:"reason"`
+		VersionState string          `json:"version_state"`
+		Evidence     json.RawMessage `json:"evidence,omitempty"`
+	}
+	byKey := make(map[string]payload, len(leads))
+	for _, lead := range leads {
+		productKey := strings.TrimSpace(lead.ProductKey)
+		if lead.AssetRefID <= 0 || lead.AssetID <= 0 || productKey == "" {
+			return fmt.Errorf("invalid risk lead for %s", cveID)
+		}
+		versionState := strings.TrimSpace(lead.VersionState)
+		if versionState != "conflict" {
+			versionState = "unknown"
+		}
+		reason := strings.TrimSpace(lead.Reason)
+		if reason == "" {
+			reason = "version_missing"
+			if versionState == "conflict" {
+				reason = "version_conflict"
+			}
+		}
+		key := fmt.Sprintf("%d\x00%s", lead.AssetRefID, productKey)
+		if _, dup := byKey[key]; dup {
+			continue
+		}
+		item := payload{
+			AssetRefID: lead.AssetRefID, AssetID: lead.AssetID, CompanyID: lead.CompanyID,
+			ProductKey: productKey, Vendor: strings.TrimSpace(lead.Vendor),
+			ProductName: strings.TrimSpace(lead.ProductName),
+			Reason:      reason, VersionState: versionState,
+		}
+		if evidence := strings.TrimSpace(lead.Evidence); evidence != "" && json.Valid([]byte(evidence)) {
+			item.Evidence = json.RawMessage(evidence)
+		}
+		byKey[key] = item
+	}
+	normalized := make([]payload, 0, len(byKey))
+	for _, item := range byKey {
+		normalized = append(normalized, item)
+	}
+	sort.Slice(normalized, func(i, j int) bool {
+		if normalized[i].AssetRefID != normalized[j].AssetRefID {
+			return normalized[i].AssetRefID < normalized[j].AssetRefID
+		}
+		return normalized[i].ProductKey < normalized[j].ProductKey
+	})
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var locked string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT cve_id FROM risk_intel_cves WHERE cve_id = $1 FOR UPDATE`, cveID).
+		Scan(&locked); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE risk_intel_leads l
+SET active = FALSE,
+    cleared_at = now()
+WHERE l.cve_id = $1
+  AND l.active
+  AND NOT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements($2::jsonb) expected
+      WHERE (expected->>'asset_ref_id')::bigint = l.asset_ref_id
+        AND expected->>'product_key' = l.product_key
+  )`, cveID, string(raw)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO risk_intel_leads
+  (cve_id, asset_ref_id, company_id, product_key, vendor, product_name,
+   reason, version_state, presence_state, evidence, matcher_version,
+   active, first_seen, last_seen, cleared_at)
+SELECT $1,
+       (expected->>'asset_ref_id')::bigint,
+       (expected->>'company_id')::bigint,
+       expected->>'product_key',
+       expected->>'vendor',
+       expected->>'product_name',
+       expected->>'reason',
+       expected->>'version_state',
+       CASE WHEN m.evidence_level IN ('confirmed_present', 'confirmed_exploited') THEN 'confirmed' ELSE 'unverified' END,
+       NULLIF(expected->>'evidence', '')::jsonb,
+       $3,
+       TRUE,
+       CASE WHEN m.evidence_level IN ('confirmed_present', 'confirmed_exploited') AND m.first_matched_at IS NOT NULL
+            THEN m.first_matched_at ELSE now() END,
+       now(),
+       NULL
+FROM jsonb_array_elements($2::jsonb) expected
+LEFT JOIN risk_intel_matches m
+  ON m.cve_id = $1 AND m.asset_ref_id = (expected->>'asset_ref_id')::bigint
+ON CONFLICT (cve_id, asset_ref_id, product_key) DO UPDATE SET
+  active = TRUE,
+  cleared_at = NULL,
+  company_id = EXCLUDED.company_id,
+  vendor = EXCLUDED.vendor,
+  product_name = EXCLUDED.product_name,
+  reason = EXCLUDED.reason,
+  version_state = EXCLUDED.version_state,
+  presence_state = CASE WHEN risk_intel_leads.presence_state = 'confirmed' OR EXCLUDED.presence_state = 'confirmed'
+                        THEN 'confirmed' ELSE 'unverified' END,
+  evidence = EXCLUDED.evidence,
+  matcher_version = EXCLUDED.matcher_version,
+  first_seen = CASE WHEN risk_intel_leads.active THEN risk_intel_leads.first_seen ELSE now() END,
+  last_seen = now()`, cveID, string(raw), matcherVersion); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -566,6 +778,7 @@ FROM risk_intel_cves c
 WHERE COALESCE(c.vendor, '') <> ''
    OR COALESCE(c.product, '') <> ''
    OR COALESCE(array_length(c.cpes, 1), 0) > 0
+   OR c.match_rules IS NOT NULL
    OR EXISTS (
      SELECT 1 FROM risk_intel_matches m
      WHERE m.cve_id = c.cve_id AND m.active
