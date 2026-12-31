@@ -266,7 +266,19 @@ ON CONFLICT (score_id, shadow_model_version) DO UPDATE SET
     score_delta = EXCLUDED.score_delta,
     shadow_components = EXCLUDED.shadow_components,
     shadow_missing = EXCLUDED.shadow_missing,
-    evaluated_at = now()`,
+    evaluated_at = now()
+WHERE (asset_entry_shadow_scores.asset_ref_id, asset_entry_shadow_scores.entry_kind,
+       asset_entry_shadow_scores.entry_key, asset_entry_shadow_scores.active_model_version,
+       asset_entry_shadow_scores.shadow_model_version, asset_entry_shadow_scores.active_score,
+       asset_entry_shadow_scores.active_band, asset_entry_shadow_scores.active_basis,
+       asset_entry_shadow_scores.shadow_score, asset_entry_shadow_scores.shadow_band,
+       asset_entry_shadow_scores.shadow_basis, asset_entry_shadow_scores.score_delta,
+       asset_entry_shadow_scores.shadow_components, asset_entry_shadow_scores.shadow_missing)
+      IS DISTINCT FROM
+      (EXCLUDED.asset_ref_id, EXCLUDED.entry_kind, EXCLUDED.entry_key,
+       EXCLUDED.active_model_version, EXCLUDED.shadow_model_version, EXCLUDED.active_score,
+       EXCLUDED.active_band, EXCLUDED.active_basis, EXCLUDED.shadow_score, EXCLUDED.shadow_band,
+       EXCLUDED.shadow_basis, EXCLUDED.score_delta, EXCLUDED.shadow_components, EXCLUDED.shadow_missing)`,
 		input.ScoreID, input.AssetID, input.EntryKind, input.EntryKey,
 		input.ActiveModelVersion, input.ShadowModelVersion,
 		input.ActiveScore, input.ActiveBand, input.ActiveBasis,

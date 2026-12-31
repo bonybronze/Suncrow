@@ -32,7 +32,10 @@ func (s *AssetStore) PriorityBandCounts(typ string, companyID int64, unassigned 
 }
 
 func (s *AssetStore) PriorityBandCountsCtx(ctx context.Context, typ string, companyID int64, unassigned bool) (*AssetPriorityBandCounts, error) {
-	query := `SELECT count(*),
+	query := `WITH pcfg AS MATERIALIZED (
+	SELECT asset_priority_active_config() AS cfg
+)
+SELECT count(*),
        count(pri.score_id),
        count(*) FILTER (WHERE pri.score_id IS NOT NULL AND pri.effective_band = 'critical'),
        count(*) FILTER (WHERE pri.score_id IS NOT NULL AND pri.effective_band = 'high'),
@@ -40,7 +43,8 @@ func (s *AssetStore) PriorityBandCountsCtx(ctx context.Context, typ string, comp
        count(*) FILTER (WHERE pri.score_id IS NOT NULL AND pri.effective_band = 'low'),
        count(*) FILTER (WHERE pri.score_id IS NOT NULL AND pri.effective_band = 'insufficient_data'),
        count(*) FILTER (WHERE pri.score_id IS NULL)
-FROM assets` + assetPriorityLateralSQL + `
+FROM assets
+CROSS JOIN pcfg` + assetPriorityLateralSQL + `
 WHERE quality = 'ok'
   AND NOT ` + assetArchivedPredicateSQL("assets") + `
   AND ($1 = '' OR type = $1)

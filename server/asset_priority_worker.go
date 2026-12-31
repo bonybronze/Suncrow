@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -170,31 +169,45 @@ func (s *Server) recomputeAssetPriorityQueue(ctx context.Context) {
 		if len(jobs) == 0 {
 			return
 		}
+		// Score one claimed batch per trigger reason so the evidence queries,
+		// model config loads and feedback reads run once for the entire batch.
+		groupOrder := make([]string, 0, 2)
+		groups := make(map[string][]db.AssetScoreRecomputeJob, 2)
 		for _, job := range jobs {
-			if err := ctx.Err(); err != nil {
-				return
-			}
 			reason := strings.Join(job.Reasons, ",")
 			if reason == "" {
 				reason = "evidence_changed"
 			}
-			_, recomputeErr := agent.RecomputeGlobalAssetPriorityByIDWithReason(ctx, as, job.AssetID, reason)
-			if recomputeErr != nil && errors.Is(recomputeErr, agent.ErrAssetPriorityNotFound) {
-				// The asset was deleted or moved out of the external plane after
-				// enqueueing. Nothing remains to score, so drain the job.
-				if _, err := as.CompleteAssetScoreRecomputeJob(job.AssetID, workerID); err != nil {
-					log.Printf("[asset-priority] complete missing asset=%d: %v", job.AssetID, err)
-				}
-				continue
+			if _, ok := groups[reason]; !ok {
+				groupOrder = append(groupOrder, reason)
 			}
+			groups[reason] = append(groups[reason], job)
+		}
+		for _, reason := range groupOrder {
+			if err := ctx.Err(); err != nil {
+				return
+			}
+			group := groups[reason]
+			ids := make([]int64, 0, len(group))
+			for _, job := range group {
+				ids = append(ids, job.AssetID)
+			}
+			_, recomputeErr := agent.RecomputeGlobalAssetPrioritiesByIDsWithReason(ctx, as, ids, reason)
 			if recomputeErr != nil {
-				if _, err := as.FailAssetScoreRecomputeJob(job.AssetID, workerID, recomputeErr.Error()); err != nil {
-					log.Printf("[asset-priority] fail asset=%d: %v", job.AssetID, err)
+				for _, job := range group {
+					if _, err := as.FailAssetScoreRecomputeJob(job.AssetID, workerID, recomputeErr.Error()); err != nil {
+						log.Printf("[asset-priority] fail asset=%d: %v", job.AssetID, err)
+					}
 				}
 				continue
 			}
-			if _, err := as.CompleteAssetScoreRecomputeJob(job.AssetID, workerID); err != nil {
-				log.Printf("[asset-priority] complete asset=%d: %v", job.AssetID, err)
+			// Assets deleted or moved out of the external plane after enqueueing
+			// are absent from the batch result; draining their jobs matches the
+			// single-asset "not found" behavior.
+			for _, job := range group {
+				if _, err := as.CompleteAssetScoreRecomputeJob(job.AssetID, workerID); err != nil {
+					log.Printf("[asset-priority] complete asset=%d: %v", job.AssetID, err)
+				}
 			}
 		}
 		if len(jobs) < assetPriorityWorkerBatch {

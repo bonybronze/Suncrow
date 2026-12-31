@@ -766,7 +766,29 @@ JOIN assets a ON a.id=ar.local_id
 JOIN target ON target.id=a.id`, taskID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.Query(`WITH `+scopeTargetCTE+`
+	entries, err := s.queryAssetPriorityExplanations(taskID, limit, offset)
+	if err != nil {
+		return nil, total, err
+	}
+	return entries, total, nil
+}
+
+// ListAssetPriorityExplanationsForContext returns the same scoped rows as
+// ListAssetPriorityExplanations without the total-count query. The planner
+// block runs on every planning round and only reads the top rows, so skipping
+// the count avoids a second scope materialisation each round.
+func (s *AssetStore) ListAssetPriorityExplanationsForContext(taskID int64, limit int) ([]AssetPriorityExplanation, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return nil, fmt.Errorf("task and asset store are required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	return s.queryAssetPriorityExplanations(taskID, limit, 0)
+}
+
+func (s *AssetStore) queryAssetPriorityExplanations(taskID int64, limit, offset int) ([]AssetPriorityExplanation, error) {
+	rows, err := s.db.Query(`WITH `+scopeTargetCTE+`, pcfg AS MATERIALIZED (SELECT asset_priority_active_config() AS cfg)
 SELECT es.score_id, a.id, COALESCE(NULLIF(a.domain,''), NULLIF(a.ip,''), a.app_name, a.root_domain, ''),
        a.type, es.entry_kind, es.entry_key, es.priority_score,
        es.priority_band, es.confidence, es.profile_completeness,
@@ -785,21 +807,22 @@ SELECT es.score_id, a.id, COALESCE(NULLIF(a.domain,''), NULLIF(a.ip,''), a.app_n
            'feedback_id',fb.feedback_id,'score_id',fb.score_id,'verdict',fb.verdict,
            'reason',fb.reason,'actor_name',fb.actor_name,'model_version',fb.model_version,
            'created_at',fb.created_at,'expires_at',fb.expires_at) END,
-       `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+`,
-       `+priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+`
+       `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+`,
+       `+priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+`
 FROM asset_entry_scores es
 JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
 JOIN assets a ON a.id=ar.local_id
 JOIN target ON target.id=a.id
 LEFT JOIN asset_entry_business_impact bi ON bi.score_id=es.score_id
 `+priorityActiveFeedbackLateralSQL+`
+CROSS JOIN pcfg
 ORDER BY (es.evidence_updated_at IS NOT NULL AND es.evidence_updated_at >= now() - interval '30 days') DESC,
-         `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+` DESC NULLS LAST,
+         `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+` DESC NULLS LAST,
          CASE WHEN es.score_basis='risk_backed' THEN 0 ELSE 1 END ASC,
          es.scored_at DESC, es.score_id
 LIMIT $2 OFFSET $3`, taskID, limit, offset)
 	if err != nil {
-		return nil, total, err
+		return nil, err
 	}
 	defer rows.Close()
 	out := make([]AssetPriorityExplanation, 0)
@@ -813,7 +836,7 @@ LIMIT $2 OFFSET $3`, taskID, limit, offset)
 			&item.ScoreStatus, &item.ScoreBasis, &item.Components, &item.Reasons, &item.MissingData,
 			&item.ModelVersion, &item.ProfileModelVersion, &item.EvidenceUpdatedAt,
 			&item.ScoredAt, &item.BusinessImpact, &feedbackRaw, &effective, &item.EffectiveBand); err != nil {
-			return nil, total, err
+			return nil, err
 		}
 		item.Feedback = decodePriorityFeedbackRaw(feedbackRaw)
 		if effective.Valid {
@@ -822,7 +845,7 @@ LIMIT $2 OFFSET $3`, taskID, limit, offset)
 		}
 		out = append(out, item)
 	}
-	return out, total, rows.Err()
+	return out, rows.Err()
 }
 
 func priorityCompanyScope(companyID *int64, unassigned bool) (any, bool) {
@@ -859,7 +882,7 @@ WHERE ($1::bigint IS NULL OR a.company_id=$1::bigint)
   AND (NOT $2::boolean OR a.company_id IS NULL)`, companyArg, unassignedOnly).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.Query(`WITH pcfg AS MATERIALIZED (SELECT asset_priority_active_config() AS cfg)
 SELECT es.score_id, a.id, COALESCE(NULLIF(a.domain,''), NULLIF(a.ip,''), a.app_name, a.root_domain, ''),
        a.type, es.entry_kind, es.entry_key, es.priority_score,
        es.priority_band, es.confidence, es.profile_completeness,
@@ -878,17 +901,18 @@ SELECT es.score_id, a.id, COALESCE(NULLIF(a.domain,''), NULLIF(a.ip,''), a.app_n
            'feedback_id',fb.feedback_id,'score_id',fb.score_id,'verdict',fb.verdict,
            'reason',fb.reason,'actor_name',fb.actor_name,'model_version',fb.model_version,
            'created_at',fb.created_at,'expires_at',fb.expires_at) END,
-       `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+`,
-       `+priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+`
+       `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+`,
+       `+priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+`
 FROM asset_entry_scores es
 JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
 JOIN assets a ON a.id=ar.local_id
 LEFT JOIN asset_entry_business_impact bi ON bi.score_id=es.score_id
 `+priorityActiveFeedbackLateralSQL+`
+CROSS JOIN pcfg
 WHERE ($1::bigint IS NULL OR a.company_id=$1::bigint)
   AND (NOT $2::boolean OR a.company_id IS NULL)
 ORDER BY (es.evidence_updated_at IS NOT NULL AND es.evidence_updated_at >= now() - interval '30 days') DESC,
-         `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+` DESC NULLS LAST,
+         `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+` DESC NULLS LAST,
          CASE WHEN es.score_basis='risk_backed' THEN 0 ELSE 1 END ASC,
          es.priority_score DESC NULLS LAST, es.scored_at DESC, es.score_id
 LIMIT $3 OFFSET $4`, companyArg, unassignedOnly, limit, offset)
@@ -926,7 +950,7 @@ func (s *AssetStore) ListGlobalAssetPriorityExplanationsForAsset(assetID int64) 
 	if s == nil || s.db == nil || assetID <= 0 {
 		return nil, fmt.Errorf("asset and asset store are required")
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.Query(`WITH pcfg AS MATERIALIZED (SELECT asset_priority_active_config() AS cfg)
 SELECT es.score_id, a.id, COALESCE(NULLIF(a.domain,''), NULLIF(a.ip,''), a.app_name, a.root_domain, ''),
        a.type, es.entry_kind, es.entry_key, es.priority_score,
        es.priority_band, es.confidence, es.profile_completeness,
@@ -945,16 +969,17 @@ SELECT es.score_id, a.id, COALESCE(NULLIF(a.domain,''), NULLIF(a.ip,''), a.app_n
            'feedback_id',fb.feedback_id,'score_id',fb.score_id,'verdict',fb.verdict,
            'reason',fb.reason,'actor_name',fb.actor_name,'model_version',fb.model_version,
            'created_at',fb.created_at,'expires_at',fb.expires_at) END,
-       `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+`,
-       `+priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+`
+       `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+`,
+       `+priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+`
 FROM asset_entry_scores es
 JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
 JOIN assets a ON a.id=ar.local_id
 LEFT JOIN asset_entry_business_impact bi ON bi.score_id=es.score_id
 `+priorityActiveFeedbackLateralSQL+`
+CROSS JOIN pcfg
 WHERE a.id=$1
-ORDER BY (`+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+` IS NULL),
-         `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+` DESC NULLS LAST,
+ORDER BY (`+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+` IS NULL),
+         `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+` DESC NULLS LAST,
          CASE WHEN es.score_basis='risk_backed' THEN 0 ELSE 1 END ASC,
          es.scored_at DESC, es.score_id`, assetID)
 	if err != nil {
@@ -1008,22 +1033,23 @@ func (s *AssetStore) AttachAssetPrioritiesCtx(ctx context.Context, assets []*Ass
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.db.QueryContext(ctx, `WITH pcfg AS MATERIALIZED (SELECT asset_priority_active_config() AS cfg)
 SELECT ar.local_id, es.score_id, es.entry_kind, es.entry_key,
        es.priority_score, es.priority_band,
        CASE WHEN es.evidence_updated_at IS NULL OR es.evidence_updated_at < now() - interval '30 days'
             THEN 'stale' ELSE es.score_status END,
        COALESCE(es.score_basis,''),
-       `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+`,
-       `+priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+`,
+       `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+`,
+       `+priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+`,
        es.profile_completeness, es.scored_at, es.evidence_updated_at
 FROM asset_entry_scores es
 JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
 `+priorityActiveFeedbackLateralSQL+`
+CROSS JOIN pcfg
 WHERE ar.local_id = ANY($1::bigint[])
 ORDER BY ar.local_id,
-         (`+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+` IS NULL),
-         `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+` DESC NULLS LAST,
+         (`+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+` IS NULL),
+         `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+` DESC NULLS LAST,
          CASE WHEN es.score_basis='risk_backed' THEN 0 ELSE 1 END ASC,
          (CASE WHEN es.evidence_updated_at IS NULL OR es.evidence_updated_at < now() - interval '30 days'
                 THEN 'stale' ELSE es.score_status END = 'stale'),
@@ -1084,7 +1110,7 @@ func (s *AssetStore) GetAssetPriorityExplanation(taskID, scoreID int64) (*AssetP
 	var out AssetPriorityExplanation
 	var feedbackRaw json.RawMessage
 	var effective sql.NullFloat64
-	err := s.db.QueryRow(`WITH `+scopeTargetCTE+`
+	err := s.db.QueryRow(`WITH `+scopeTargetCTE+`, pcfg AS MATERIALIZED (SELECT asset_priority_active_config() AS cfg)
 SELECT es.score_id, a.id, es.entry_kind, es.entry_key, es.priority_score,
        es.priority_band, es.confidence, es.profile_completeness,
        CASE WHEN es.evidence_updated_at IS NOT NULL AND es.evidence_updated_at < now() - interval '30 days'
@@ -1102,14 +1128,15 @@ SELECT es.score_id, a.id, es.entry_kind, es.entry_key, es.priority_score,
            'feedback_id',fb.feedback_id,'score_id',fb.score_id,'verdict',fb.verdict,
            'reason',fb.reason,'actor_name',fb.actor_name,'model_version',fb.model_version,
            'created_at',fb.created_at,'expires_at',fb.expires_at) END,
-       `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+`,
-       `+priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb")+`
+       `+priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+`,
+       `+priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg")+`
 FROM asset_entry_scores es
 JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
 JOIN assets a ON a.id=ar.local_id
 JOIN target ON target.id=a.id
 LEFT JOIN asset_entry_business_impact bi ON bi.score_id=es.score_id
 `+priorityActiveFeedbackLateralSQL+`
+CROSS JOIN pcfg
 WHERE es.score_id=$2`, taskID, scoreID).Scan(
 		&out.ScoreID, &out.AssetID, &out.EntryKind, &out.EntryKey,
 		&out.PriorityScore, &out.PriorityBand, &out.Confidence,
@@ -1473,6 +1500,37 @@ LIMIT 1`, assetID).Scan(&item.ID, &item.Type, &item.Label, &item.NeedsRefresh, &
 		return nil, err
 	}
 	return &item, nil
+}
+
+// ListGlobalAssetPriorityInventoryByIDs returns the external inventory rows
+// for a batch of asset ids. The background recompute worker uses it so a
+// claimed batch loads metadata once instead of repeating the lookup for every
+// queued asset.
+func (s *AssetStore) ListGlobalAssetPriorityInventoryByIDs(assetIDs []int64) ([]CoverageAsset, error) {
+	out := make([]CoverageAsset, 0)
+	if s == nil || s.db == nil || len(assetIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(`
+SELECT DISTINCT ON (a.id) a.id, a.type,
+       COALESCE(NULLIF(a.url,''), NULLIF(a.domain,''), NULLIF(a.ip,''), NULLIF(a.app_name,''), NULLIF(a.root_domain,''), ''),
+       false, false
+FROM assets a
+JOIN asset_refs ar ON ar.plane='external' AND ar.local_id=a.id
+WHERE a.id = ANY($1::bigint[])
+ORDER BY a.id`, assetIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item CoverageAsset
+		if err := rows.Scan(&item.ID, &item.Type, &item.Label, &item.NeedsRefresh, &item.NeedsRotation); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 // AssetPriorityFindings returns non-dismissed findings linked to the given

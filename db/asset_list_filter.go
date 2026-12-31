@@ -63,18 +63,23 @@ func firstAssetListFilter(filters []AssetListFilter) AssetListFilter {
 // assetPriorityLateralSQL selects the asset's best entry by effective score.
 // Feedback and the inspection-only cap are applied in SQL, so list sorting,
 // band filters, sidebar counts and company Top lists cannot drift apart.
+// priorityActiveConfigJoinSQL resolves the active priority model config once
+// for the query. The effective-score expressions read numeric settings from
+// pcfg.cfg instead of calling the per-row config function.
+const priorityActiveConfigJoinSQL = ` CROSS JOIN (SELECT asset_priority_active_config() AS cfg) pcfg`
+
 var assetPriorityLateralSQL = ` LEFT JOIN LATERAL (
     SELECT es.score_id, es.priority_score, es.priority_band, es.score_status,
            COALESCE(es.score_basis,'') AS score_basis,
            es.evidence_updated_at, es.scored_at,
-           ` + priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb") + ` AS effective_score,
-           ` + priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb") + ` AS effective_band
+           ` + priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg") + ` AS effective_score,
+           ` + priorityEffectiveBandSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg") + ` AS effective_band
     FROM asset_entry_scores es
     JOIN asset_refs ar ON ar.id = es.asset_ref_id AND ar.plane = 'external'
     ` + priorityActiveFeedbackLateralSQL + `
     WHERE ar.local_id = assets.id
-    ORDER BY (` + priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb") + ` IS NULL) ASC,
-             ` + priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb") + ` DESC NULLS LAST,
+    ORDER BY (` + priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg") + ` IS NULL) ASC,
+             ` + priorityEffectiveScoreSQL("es.priority_score", "COALESCE(es.score_basis,'')", "fb", "pcfg.cfg") + ` DESC NULLS LAST,
              CASE WHEN es.score_basis='risk_backed' THEN 0 ELSE 1 END ASC,
              (CASE WHEN es.evidence_updated_at IS NULL OR es.evidence_updated_at < now() - interval '30 days' THEN 'stale' ELSE es.score_status END = 'stale') ASC,
              es.scored_at DESC, es.score_id DESC
@@ -86,7 +91,7 @@ var assetPriorityLateralSQL = ` LEFT JOIN LATERAL (
 // their original query plan.
 func assetPriorityJoin(sort AssetSort, f AssetListFilter) string {
 	if f.needsPriority() || sort.Field == AssetSortPriority {
-		return assetPriorityLateralSQL
+		return priorityActiveConfigJoinSQL + assetPriorityLateralSQL
 	}
 	return ""
 }

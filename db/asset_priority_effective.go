@@ -23,21 +23,31 @@ func priorityFeedbackAdjustmentSQL(alias string) string {
         WHEN 'key' THEN 8 WHEN 'false_positive' THEN -15 WHEN 'defer' THEN -25 ELSE 0 END, 0)`
 }
 
-func priorityEffectiveScoreSQL(scoreExpr, basisExpr, feedbackAlias string) string {
+// priorityConfigNumberSQL reads one numeric setting from a config JSONB
+// expression that the caller has already resolved once per query. Priority
+// list sort/filter and band-count queries evaluate the effective score for
+// every scoped asset, so calling asset_priority_config_number() per row used
+// to re-query the config table tens of thousands of times and dominated the
+// query time.
+func priorityConfigNumberSQL(configExpr, key, fallback string) string {
+	return `COALESCE(NULLIF(` + configExpr + `->>'` + key + `','')::double precision, ` + fallback + `)`
+}
+
+func priorityEffectiveScoreSQL(scoreExpr, basisExpr, feedbackAlias, configExpr string) string {
 	return `CASE WHEN ` + scoreExpr + ` IS NULL THEN NULL ELSE LEAST(
         CASE WHEN ` + basisExpr + ` = 'inspection_only'
-             THEN asset_priority_config_number('inspection_only_cap', 59)
+             THEN ` + priorityConfigNumberSQL(configExpr, "inspection_only_cap", "59") + `
              ELSE 100 END,
         GREATEST(0, ` + scoreExpr + ` + ` + priorityFeedbackAdjustmentSQL(feedbackAlias) + `)
     ) END`
 }
 
-func priorityEffectiveBandSQL(scoreExpr, basisExpr, feedbackAlias string) string {
-	effective := priorityEffectiveScoreSQL(scoreExpr, basisExpr, feedbackAlias)
+func priorityEffectiveBandSQL(scoreExpr, basisExpr, feedbackAlias, configExpr string) string {
+	effective := priorityEffectiveScoreSQL(scoreExpr, basisExpr, feedbackAlias, configExpr)
 	return `CASE WHEN ` + effective + ` IS NULL THEN 'insufficient_data'
-        WHEN ` + effective + ` >= asset_priority_config_number('band_critical', 80) THEN 'critical'
-        WHEN ` + effective + ` >= asset_priority_config_number('band_high', 60) THEN 'high'
-        WHEN ` + effective + ` >= asset_priority_config_number('band_normal', 35) THEN 'normal'
+        WHEN ` + effective + ` >= ` + priorityConfigNumberSQL(configExpr, "band_critical", "80") + ` THEN 'critical'
+        WHEN ` + effective + ` >= ` + priorityConfigNumberSQL(configExpr, "band_high", "60") + ` THEN 'high'
+        WHEN ` + effective + ` >= ` + priorityConfigNumberSQL(configExpr, "band_normal", "35") + ` THEN 'normal'
         ELSE 'low' END`
 }
 

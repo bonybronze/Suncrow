@@ -266,3 +266,60 @@ WHERE ar.local_id=$1`, id).Scan(&scoreCount); err != nil {
 		}
 	}
 }
+
+func TestRecomputeGlobalAssetPrioritiesByIDsScoresBatch(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	marker := fmt.Sprintf("priority-batch-%d", time.Now().UnixNano())
+	var companyID int64
+	if err := d.QueryRow(`INSERT INTO companies(name,nkey) VALUES($1,$1) RETURNING id`, marker).Scan(&companyID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM companies WHERE id=$1`, companyID) })
+
+	assetIDs := make([]int64, 0, 2)
+	for i := 0; i < 2; i++ {
+		var id int64
+		domain := fmt.Sprintf("%s-%d.example.test", marker, i)
+		if err := d.QueryRow(`INSERT INTO assets(type,domain,root_domain,company_id) VALUES('subdomain',$1,$1,$2) RETURNING id`,
+			domain, companyID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		assetIDs = append(assetIDs, id)
+	}
+	t.Cleanup(func() {
+		for _, id := range assetIDs {
+			_, _ = d.Exec(`DELETE FROM assets WHERE id=$1`, id)
+		}
+	})
+
+	processed, err := RecomputeGlobalAssetPrioritiesByIDsWithReason(context.Background(), d.Assets(),
+		[]int64{assetIDs[0], assetIDs[1], 999999999999}, "batch_test_reason")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if processed != 2 {
+		t.Fatalf("processed = %d, want 2 existing assets", processed)
+	}
+	for _, id := range assetIDs {
+		var scoreCount int
+		if err := d.QueryRow(`SELECT count(*) FROM asset_entry_scores es
+JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
+WHERE ar.local_id=$1`, id).Scan(&scoreCount); err != nil {
+			t.Fatal(err)
+		}
+		if scoreCount == 0 {
+			t.Fatalf("asset %d received no score rows from the batch recompute", id)
+		}
+	}
+	var reason string
+	if err := d.QueryRow(`SELECT h.trigger_reason FROM asset_entry_score_history h
+JOIN asset_entry_scores es ON es.score_id=h.score_id
+JOIN asset_refs ar ON ar.id=es.asset_ref_id
+WHERE ar.local_id=$1 ORDER BY h.history_id DESC LIMIT 1`, assetIDs[0]).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "batch_test_reason" {
+		t.Fatalf("batch history trigger reason = %q, want batch_test_reason", reason)
+	}
+}

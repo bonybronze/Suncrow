@@ -238,6 +238,66 @@ func RecomputeGlobalAssetPriorityByIDWithReason(
 	}, nil
 }
 
+// RecomputeGlobalAssetPrioritiesByIDsWithReason refreshes a batch of external
+// assets in one evaluation pass. It mirrors the single-asset path but loads
+// evidence, model configs, feedback, and action history once for the whole
+// batch, so the background worker does not repeat the same queries for every
+// queued asset during large ingestions.
+func RecomputeGlobalAssetPrioritiesByIDsWithReason(
+	ctx context.Context,
+	assetStore *db.AssetStore,
+	assetIDs []int64,
+	triggerReason string,
+) (int, error) {
+	if assetStore == nil {
+		return 0, fmt.Errorf("asset store is required")
+	}
+	ids := make([]int64, 0, len(assetIDs))
+	seen := make(map[int64]bool, len(assetIDs))
+	for _, id := range assetIDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	items, err := assetStore.ListGlobalAssetPriorityInventoryByIDs(ids)
+	if err != nil {
+		return 0, fmt.Errorf("load priority inventory batch: %w", err)
+	}
+	if len(items) == 0 {
+		return 0, nil
+	}
+	labels := make(map[int64]string, len(items))
+	present := make([]int64, 0, len(items))
+	for _, item := range items {
+		labels[item.ID] = item.Label
+		present = append(present, item.ID)
+	}
+	assets, err := assetStore.GetByIDs(present)
+	if err != nil {
+		return 0, fmt.Errorf("load asset details: %w", err)
+	}
+	filtered := assets[:0]
+	for _, asset := range assets {
+		if asset == nil {
+			continue
+		}
+		if _, ok := labels[asset.ID]; ok {
+			filtered = append(filtered, asset)
+		}
+	}
+	if len(filtered) == 0 {
+		return 0, nil
+	}
+	if _, err := evaluatePriorityAssets(ctx, assetStore, filtered, labels, priorityEvaluationOptions{triggerReason: triggerReason}); err != nil {
+		return 0, err
+	}
+	return len(filtered), nil
+}
+
 type priorityEvaluationOptions struct {
 	taskScoped      bool
 	refreshByAsset  map[int64]bool
@@ -2007,7 +2067,7 @@ func (t *ToolSet) priorityCandidatesBlock(ctx context.Context, limit int) string
 	if limit > 8 {
 		limit = 8
 	}
-	entries, _, err := t.as.ListAssetPriorityExplanations(t.taskID, 40, 0)
+	entries, err := t.as.ListAssetPriorityExplanationsForContext(t.taskID, 40)
 	if err != nil {
 		return ""
 	}
@@ -2040,8 +2100,11 @@ func (t *ToolSet) priorityCandidatesBlock(ctx context.Context, limit int) string
 			latestDecision[decision.ScoreID] = decision
 		}
 	}
+	cfg, _, cfgErr := loadPriorityModelConfigs(t.as)
+	if cfgErr != nil {
+		cfg = DefaultAssetPriorityModelConfig()
+	}
 	entryAction := func(entry db.AssetPriorityExplanation) (string, time.Duration) {
-		cfg, _, _ := loadPriorityModelConfigs(t.as)
 		if strings.Contains(strings.ToLower(strings.Join(priorityExplanationReasons(entry.Reasons), " ")), "finding") {
 			return "review_finding_evidence", cfg.cooldownDuration("service")
 		}
