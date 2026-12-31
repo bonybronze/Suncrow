@@ -19,7 +19,7 @@
 - **入口证据传导。** HTTP 入口接入风险情报、finding 和精确 URL 扫描候选；服务入口接入 finding、风险情报和精确服务键候选。finding 优先按绑定流量的 URL 归入口，无更窄引用时才从父资产受控继承并标注 `inherited_from=asset`。
 - **反馈与审计统一。** 有效分在资产列表、排序筛选、档位计数、公司 Top、详情、解释接口和 Planner 中采用同一口径。人工反馈只调整有效分，不回写原始分。
 - **自动重算与模型升级。** 证据触发器写入持久化重算队列；服务内置 singleton worker 认领、重算、完成后删除或失败退避。启动时会把没有当前模型分数行的外网资产排入回填，并把升级前的旧模型快照保存在 `asset_entry_score_shadow`。默认模型从 v3 切到 v4 只执行一次：`asset_priority_schema_flags` 记录 `model_v4_default` 已应用，之后操作员重新激活旧版本或自定义版本不会被重启覆盖；升级时没有自定义 active 版本的安装会同时把 shadow 设为 v3。
-- **Planner 主动注入。** 每轮 situational 上下文末尾读取已保存快照，注入 Top 5 候选、依据、缺口、推荐动作、最近动作/冷却、最近决策；因近期策略阻断的入口单独标 `BLOCKED`，不占可执行名次。
+- **Planner 主动注入（自适应启用）。** 仅在任务批准范围内去重外部主机目标不少于 5 个、且当前不是超时/预算收尾轮时，才在 situational 上下文末尾读取已保存快照，注入 Top 5 候选、依据、缺口、推荐动作、最近动作/冷却、最近决策；因近期策略阻断的入口单独标 `BLOCKED`，不占可执行名次。小范围任务直接检查范围内资产，不注入区块、不挂决策门，也不暴露三个优先级工具；资产页的全局优先级不受该阈值影响。
 - **动作闭环。** `asset_entry_action_log` 保存入口身份、动作类型、检查类别、结果、新证据计数、耗时/成本；`GET/POST /api/asset-priorities/actions` 支持执行包装回报结果。新证据触发重算；`success_no_new_info` 对同入口同类别降温，`blocked` 输出机器可读原因。
 - **执行层自动动作日志。** 任务运行中的可执行工具由 `agent/asset_priority_action_log.go` 统一包装：调用前解析资产/URL/服务目标并快照证据水位，调用后比较 HTTP、服务、DNS、证书、画像与 finding 变化，同时解析工具返回的 JSON 计数和证据 ID，自动写入结果分类。工具输入和返回保持不变。
 - **后台验证自动动作日志。** 原生扫描结果（`CompleteScanWorkForNode`）、自动只读风险验证（`runRiskVerifyRequest` / `failRiskVerifyRequest` / `reconcileRiskVerificationRequest`）与 POC 验证（`reconcileRiskValidationJob` 及派发失败路径）由服务端直接写入 `asset_entry_action_log`。原生扫描在事务提交后写日志，避免与结果行锁竞争；失败按错误码映射 `blocked / rate_limited / failed`；新证据写入由既有触发器自动入队重算。
@@ -208,6 +208,17 @@ HTTP 与服务入口的 `score_components.profile_fields` 记录每个字段的 
 - `get_priority_explanation(score_id)`：读取保存的分项、证据、画像字段来源、缺口、raw/effective 与时间，并再次校验任务 scope。
 - `record_priority_decision(score_id, decision, reason, action_id?)`：追加 `selected / skipped / outside_queue` 审计快照。
 - 每轮 Planner 上下文末尾由 `priorityCandidatesBlock` 注入已保存 Top 5（可配置 5–8），读取有效分、依据、缺口、推荐动作、近期动作/冷却和最近决策；不触发同步重算。近期被阻断的候选标 `BLOCKED`，只作解释。注入内容仍受当前批准 scope 查询约束。
+
+### 5.6 优先级的使用时机与边界
+
+- **两层分开。** 资产页的入口优先级是全局派生数据，始终可用、由后台队列保持新鲜；任务执行的优先级队列只是选择下一步新目标时的排序建议，两者共用评分口径，但启用条件不同。
+- **小目标集不启用。** 任务批准 scope 内按域名/IP 主机去重后的外部目标少于 5 个时，Planner 直接查看范围内资产即可。此时不注入候选区块、不挂 `record_priority_decision` 决策门、不暴露 `list_priority_entries / get_priority_explanation / record_priority_decision`，`list_priority_entries` 若被其他入口调用也只返回 `enabled=false` 与原因，不评估、不写评分快照。操作者手动调用的任务刷新接口（`POST /api/tasks/{id}/priority-entries/refresh`）绕过阈值，显式要求时才重算。
+- **动态评估。** 阈值每轮按当前批准 scope 现算，不落库、不粘滞：任务过程中 scope/资产增长到 5 个目标后自动启用；scope 收缩后退回直接检查。去重键与候选读取一致（domain → ip → app_name → root_domain → asset:id），仅统计 `asset_refs.plane='external'` 的已批准范围资产，未批准的行不计数。
+- **收尾轮不注入。** 超时 endgame 轮与预算 wrap-up 轮只做目标收敛和最终判定，不再产生新 intent，因此同样跳过候选区块、决策门和优先级工具，减少上下文噪声与无意义决策记录。
+- **建议而非强制。** 注入列表不是必须逐条执行的队列，也不改变授权。只有“选择新的检查目标”时才需要对照：选中候选记 `selected`；刻意推迟更像下一步的候选记 `skipped`；选择范围外收益更高的目标记 `outside_queue`。对同一目标/同一验证链的连续跟进（例如拿到线索后继续验证）以及纯汇报轮不需要重复记录决定。
+- **优先用快照，少做同步重算。** 默认消费注入的快照区块；`list_priority_entries` 会完整分页读取任务范围、重算并 upsert 全部入口，成本高，只在区块缺失或确需刷新队列时调用。`get_priority_explanation` 仅用于单入口深挖。
+- **阻断与冷却。** `blocked` 候选只作解释、不进入可执行名次；`success_no_new_info` 的冷却与已有反馈仍然通过有效分影响排序，不因阈值开关改变。
+- **当前不做的边界。** 内网/云资产尚未接入入口评分；小范围但单目标衍生大量入口（如 1 个域名下很多 HTTP/服务入口）目前仍按目标数走小范围分支，后续如需可把“可排序入口数”加入启用条件，而不是放宽主机阈值。
 
 ## 6. 证据、反馈与刷新
 

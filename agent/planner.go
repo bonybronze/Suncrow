@@ -537,7 +537,7 @@ func plannerSystem(goal, dataDir, workDir string, priorityAvailability ...bool) 
 
 [Code-owned asset-priority decision gate]
 
-After choosing a candidate from the queue, call record_priority_decision with decision=selected and the concrete reason/action before add_intent. When you deliberately defer a returned candidate that was a plausible next step, record decision=skipped with the goal, evidence, coverage, or budget reason. For a justified target outside the queue, first obtain its scoped score/explanation when available and record decision=outside_queue with the reason. These audit records preserve the score snapshot; they do not grant authorization or execute work.`
+The injected candidate list is an advisory default order when choosing a NEW inspection target, not a mandatory execution queue or an authorization. Follow-up intents on the same target or verification chain and pure reporting rounds do not need a decision record. When you choose a listed candidate as the next new target, call record_priority_decision with decision=selected and the concrete reason/action before add_intent. When you deliberately defer a listed candidate that was a plausible next step, record decision=skipped with the goal, evidence, coverage, or budget reason. When you choose a scoped target that is not in the shown queue, record decision=outside_queue with the reason it is more valuable now. Prefer the injected snapshot block over calling list_priority_entries; call list_priority_entries only when no candidates were injected or you need a fresh queue. These audit records preserve the score snapshot; they do not grant authorization or execute work.`
 	}
 	return body + priorityRule + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock() + outputLanguageRule
 }
@@ -640,7 +640,11 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	}
 	// Domain tools + the basic default tool set (Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash).
 	// When the asset-coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
-	priorityEnabled := tsx.taskPriorityEnabled()
+	tc := taskClockFrom(ctx)
+	budgetRound := budgetRoundFrom(ctx)
+	// Wrap-up rounds only judge the goal and produce no new intents, so the
+	// priority queue, its gate, and its tools are skipped there as well.
+	priorityEnabled := tsx.taskPriorityEnabled() && !tc.Final && !budgetRound.WrapUp
 	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), defaultToolsForTask(ctx, p.workDir, taskID)...)
 	base = tsx.DropPriorityTools(base, priorityEnabled)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), TaskMode: tsx.TaskMode(), AgentKey: "planner"})
@@ -663,7 +667,6 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
 	// round's user input (along with situational) as [this round's operating
 	// instruction], so it only makes the final goal judgment and produces no new intents.
-	tc := taskClockFrom(ctx)
 	if tc.Final {
 		situational += "\n\n[Task endgame wrap-up (special instruction for this round, overriding the normal planning flow above)]: " + resolveTaskTimeoutWrapup("planner")
 	}
@@ -672,7 +675,6 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	situational += plannerBudgetBlock(ctx)
 	// Coverage ledger (coverage-only): compact line each round; capped gap list on a
 	// wrap-up round. Its agent-reported gap lines are framed with this message's env.
-	budgetRound := budgetRoundFrom(ctx)
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
 	// Priority candidates are read-only stored snapshots. Injecting them every
 	// round makes the queue the default starting point without starting scans
