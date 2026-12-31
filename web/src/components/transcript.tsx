@@ -30,7 +30,7 @@ import { api } from "@/lib/api";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
 import { formatBytes } from "@/lib/format";
 import type { Activity, InterceptPending, MessagePart } from "@/lib/types";
-import { copyText } from "@/lib/utils";
+import { cn, copyText } from "@/lib/utils";
 
 // ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
 const workerColors = ["bg-sky-600", "bg-violet-600", "bg-teal-600", "bg-pink-600", "bg-orange-600"];
@@ -44,6 +44,11 @@ function workerColor(name: string): string {
 
 const chip = (worker: string) =>
   "mt-0.5 shrink-0 rounded px-1 text-[9px] font-medium text-white " + workerColor(worker);
+
+// Shared hover band for transcript blocks: moving the pointer over a message or step
+// outlines the whole block (soft bg + thin border) and brightens its copy button, so
+// it is always clear which message the pointer is on.
+const hoverBand = "group rounded-xl transition-colors duration-150 hover:bg-muted/45 hover:ring-1 hover:ring-border/60";
 
 // useInView latches true when the ref'd element first comes within `rootMargin` of
 // the enclosing scroll viewport. Blocks that always show their full body (user
@@ -182,7 +187,7 @@ function CopyIconButton({ text, label }: { text: string; label: string }) {
       onClick={() => void copy()}
       aria-label={label}
       title={label}
-      className="text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors focus-visible:ring-2 focus-visible:outline-none"
+      className="text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring group-hover:text-foreground inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors focus-visible:ring-2 focus-visible:outline-none"
     >
       {copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
     </button>
@@ -513,9 +518,17 @@ function ToolBlock({
     <section
       ref={targetRef}
       aria-label={focused ? t("Focused tool call #{seq}", { seq: use?.seq ?? "" }) : undefined}
-      className={focused ? "rounded-lg border-2 border-primary bg-primary/5 p-3 text-xs" : "text-xs"}
+      className={
+        focused
+          ? "rounded-lg border-2 border-primary bg-primary/5 p-3 text-xs"
+          : cn(hoverBand, "-mx-2 mb-0.5 px-2 py-0.5 text-xs")
+      }
     >
-      <button type="button" onClick={toggle} className="flex w-full items-start gap-2 py-1 text-left hover:bg-muted/40">
+      <button
+        type="button"
+        onClick={toggle}
+        className="focus-visible:ring-ring flex w-full items-start gap-2 rounded-md py-1 text-left focus-visible:ring-2 focus-visible:outline-none"
+      >
         <span className="mt-0.5 text-muted-foreground">
           {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         </span>
@@ -594,8 +607,12 @@ function MessageBlock({
   }
 
   return (
-    <div className="text-xs">
-      <button type="button" onClick={toggle} className="flex w-full items-start gap-2 py-1 text-left hover:bg-muted/40">
+    <div className={cn(hoverBand, "-mx-2 mb-0.5 px-2 py-0.5 text-xs")}>
+      <button
+        type="button"
+        onClick={toggle}
+        className="focus-visible:ring-ring flex w-full items-start gap-2 rounded-md py-1 text-left focus-visible:ring-2 focus-visible:outline-none"
+      >
         <span className="mt-0.5 text-muted-foreground">
           {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         </span>
@@ -701,7 +718,7 @@ function UserRow({
   const hasMessage = !!messageParts?.length || !!text;
   const copyValue = full !== null && hasMessage ? userMessageCopyText(text, messageParts) : "";
   return (
-    <div ref={ref} className="mt-3 mb-2 flex min-w-0 justify-end gap-2">
+    <div ref={ref} className={cn(hoverBand, "-mx-2 mt-2 mb-1 flex min-w-0 justify-end gap-2 px-2 py-1")}>
       <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1.5">
         {targetDerivedHosts && targetDerivedHosts.length > 0 && (
           <span
@@ -727,7 +744,7 @@ function UserRow({
           </div>
         )}
         {hasMessage && (
-          <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-lg rounded-tr-sm bg-primary px-3 py-1.5 text-sm text-primary-foreground [overflow-wrap:anywhere]">
+          <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-lg rounded-tr-sm bg-primary px-3 py-1.5 text-sm text-primary-foreground [--selection-bg:var(--primary-foreground)] [--selection-fg:var(--primary)] [overflow-wrap:anywhere]">
             <MentionParts parts={messageParts} fallbackText={text} messageUid={step.message_uid} tone="primary" />
           </div>
         )}
@@ -764,7 +781,7 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
     };
   }, [inView, step.seq, getDetail, step.summary]);
   return (
-    <div ref={ref} className="mb-2 mt-1 flex min-w-0 flex-col gap-1">
+    <div ref={ref} className={cn(hoverBand, "-mx-2 mb-1 flex min-w-0 flex-col gap-1 px-2 py-1")}>
       <div
         className={
           "min-w-0 flex-1 break-words rounded-lg bg-muted px-3 py-2 " +

@@ -294,6 +294,6 @@
 }
 
 :root[data-theme-family="suncrow"] ::selection {
-  background: color-mix(in srgb, var(--primary) 28%, transparent);
-  color: inherit;
+  background: var(--selection-bg, var(--primary));
+  color: var(--selection-fg, var(--primary-foreground));
 }

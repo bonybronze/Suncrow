@@ -380,6 +380,15 @@ html {
   overscroll-behavior: none;
 }
 
+/* Text selection must stay obvious in every palette, including the default theme that
+   does not carry the Suncrow family override. Message bubbles on a primary-filled
+   background invert the pair via --selection-bg/--selection-fg so the highlight stays
+   visible inside them too. */
+::selection {
+  background: var(--selection-bg, var(--primary));
+  color: var(--selection-fg, var(--primary-foreground));
+}
+
 .disable-transitions * {
   transition: none !important;
 }
