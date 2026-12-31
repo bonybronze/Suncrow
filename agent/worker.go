@@ -105,6 +105,9 @@ type Worker struct {
 	// passiveSignals resolves the task's capture-gated passive traffic signals
 	// for intent references; the same resolver is handed to the worker ToolSet.
 	passiveSignals func(taskID int64) []PassiveSignalSummary
+	// scanArtifactStager copies the assigned intent's scan screenshots into its
+	// run directory and reports the outcome for the intent context. nil = skip.
+	scanArtifactStager func(ctx context.Context, taskID int64, intent *db.Node) []StagedIntentArtifact
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -146,6 +149,13 @@ func (w *Worker) SetNoaEnabled(fn func() bool) { w.noaEnabledFn = fn }
 // SetPassiveSignals wires the per-task passive traffic signal resolver.
 func (w *Worker) SetPassiveSignals(fn func(taskID int64) []PassiveSignalSummary) {
 	w.passiveSignals = fn
+}
+
+// SetScanArtifactStager wires the per-task staging of scan screenshots into the
+// worker run directory. It runs once per Execute after the run dir exists; the
+// result is attached to the ToolSet for intent context rendering.
+func (w *Worker) SetScanArtifactStager(fn func(ctx context.Context, taskID int64, intent *db.Node) []StagedIntentArtifact) {
+	w.scanArtifactStager = fn
 }
 
 // SetMaxTokens wires a resolver for the per-reply output cap. nil/unset or 0 =
@@ -692,6 +702,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// This intent's dedicated work dir <workDir>/tasks/<taskID>/i<intentID> is created
 	// by the engine first.
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	if w.scanArtifactStager != nil {
+		tsx.SetStagedIntentArtifacts(intent.ID, w.scanArtifactStager(ctx, taskID, intent))
+	}
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})

@@ -818,6 +818,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetFindingRecorder(s.evidenceStore())
 	wk.SetTriageClient(s.triageClient()) // advisory dedup on report_finding (nil = off)
 	wk.SetPassiveSignals(s.taskPassiveTrafficSignals)
+	wk.SetScanArtifactStager(s.stageIntentScanArtifacts)
 	s.applyTriageThreshold() // stored suppression threshold (cheap, idempotent)
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
 	wk.SetNonStreaming(workerRuntime.nonStreaming) // per the task's currently active profile streaming switch (read every turn)

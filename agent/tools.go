@@ -229,9 +229,13 @@ type ToolSet struct {
 	// touches get anchored to it as lineage/provenance (NOT visibility — the asset
 	// graph is global and shared). Worker = its claimed intent; planner = begin root.
 	ownerNode int64
-	GoalMet   bool
-	Reason    string
-	writes    WriteCounts
+	// stagedArtifacts is the result of copying the assigned intent's scan
+	// screenshots into this run directory (worker only, read-only snapshot).
+	stagedArtifacts       []StagedIntentArtifact
+	stagedArtifactsIntent int64
+	GoalMet               bool
+	Reason                string
+	writes                WriteCounts
 	// killWork, if set, terminates a running work by intent id (engine callback,
 	// wired by the planner). nil = the kill_work tool reports unavailable.
 	killWork func(intentID int64) error
@@ -599,6 +603,59 @@ func (t *ToolSet) validateScanCandidateIDs(raw []json.RawMessage) ([]int64, erro
 	}
 	if len(invalid) > 0 {
 		return nil, fmt.Errorf("scan_candidate_ids refused: %s", strings.Join(invalid, ", "))
+	}
+	return ids, nil
+}
+
+func (t *ToolSet) validateIntentArtifactIDs(raw []json.RawMessage) ([]int64, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	parsed, err := strictPIDList(raw, "artifact_ids")
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[int64]struct{}, len(parsed))
+	ids := make([]int64, 0, len(parsed))
+	for _, id := range parsed {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) > MaxIntentArtifacts {
+		return nil, fmt.Errorf("artifact_ids contains %d unique ids; at most %d are allowed", len(ids), MaxIntentArtifacts)
+	}
+	store, err := t.scanStore()
+	if err != nil {
+		return nil, fmt.Errorf("artifact_ids are unavailable: %w", err)
+	}
+	rows, err := store.ScanArtifactsForTaskIntentCtx(context.Background(), t.taskID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("validate artifact_ids: %w", err)
+	}
+	var invalid []string
+	for _, id := range ids {
+		a, ok := rows[id]
+		if !ok {
+			invalid = append(invalid, fmt.Sprintf("%d (not found in a scan job of this task)", id))
+			continue
+		}
+		if a.Kind != "screenshot" {
+			invalid = append(invalid, fmt.Sprintf("%d (kind %q is not a screenshot)", id, a.Kind))
+			continue
+		}
+		if _, ok := ScanArtifactImageExt(a.ContentType); !ok {
+			invalid = append(invalid, fmt.Sprintf("%d (unsupported screenshot content type %q)", id, a.ContentType))
+			continue
+		}
+		if a.SizeBytes > MaxIntentArtifactBytes {
+			invalid = append(invalid, fmt.Sprintf("%d (screenshot is %d bytes, max %d)", id, a.SizeBytes, MaxIntentArtifactBytes))
+		}
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("artifact_ids refused: %s", strings.Join(invalid, ", "))
 	}
 	return ids, nil
 }
@@ -1725,6 +1782,7 @@ type intentItem struct {
 	Consumes          []json.RawMessage `json:"consumes"`
 	WaitForLease      bool              `json:"wait_for_lease,omitempty"`
 	ScanCandidateIDs  []json.RawMessage `json:"scan_candidate_ids"`
+	ArtifactIDs       []json.RawMessage `json:"artifact_ids"`
 	TrafficSignalKeys []string          `json:"traffic_signal_keys"`
 }
 
@@ -1781,6 +1839,10 @@ func (t *ToolSet) addOneIntent(it intentItem, passiveSignals ...[]PassiveSignalS
 	if err != nil {
 		return 0, err
 	}
+	artifactIDs, err := t.validateIntentArtifactIDs(it.ArtifactIDs)
+	if err != nil {
+		return 0, err
+	}
 	trafficSignalKeys, err := t.validateTrafficSignalKeys(it.TrafficSignalKeys, passiveSignals...)
 	if err != nil {
 		return 0, err
@@ -1814,6 +1876,9 @@ func (t *ToolSet) addOneIntent(it intentItem, passiveSignals ...[]PassiveSignalS
 	}
 	if len(scanCandidateIDs) > 0 {
 		payload["scan_candidate_ids"] = scanCandidateIDs
+	}
+	if len(artifactIDs) > 0 {
+		payload["artifact_ids"] = artifactIDs
 	}
 	if len(trafficSignalKeys) > 0 {
 		payload["traffic_signal_keys"] = trafficSignalKeys
@@ -1872,6 +1937,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"consumes":            map[string]any{"type": "array", "description": "capabilities this intent depends on (capability ids or {verb,object} objects)", "items": map[string]any{}},
 			"wait_for_lease":      map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
 			"scan_candidate_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional unverified scan candidate ids (at most 8, duplicates are collapsed) that seed this validation direction. They are hints, not findings; the server verifies task ownership and rejects canonical-invalid, duplicate, or rejected rows."},
+			"artifact_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional scan screenshot artifact ids from this task's scan jobs (at most 4, duplicates are collapsed). The server stages only kind=screenshot, png/jpeg/webp, <=10MiB artifacts into your worker run directory under evidence/ so inspect_image can read them."},
 			"traffic_signal_keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional capture-gated passive_traffic_signals keys (at most 8, duplicates are collapsed) that seed this verification direction. Keys must come from this task's current signal block; passive signals are symptom leads, not findings."},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {

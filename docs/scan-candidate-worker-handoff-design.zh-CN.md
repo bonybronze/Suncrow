@@ -1,8 +1,10 @@
 # 扫描候选到 Worker 验证的证据交接优化方案
 
-> 状态（2026-12-31）：**P1 与 P2-C 已落地，P2-D（扫描截图交接）未实施**。P1 = 候选读取完整性 + 结构化下发
+> 状态（2026-12-31）：**P1、P2-C 与 P2-D（扫描截图交接）均已落地**。P1 = 候选读取完整性 + 结构化下发
 > （`scan_candidate_ids` / `traffic_signal_keys` → `get_intent_context`）；P2-C = `resolve_scan_candidate`
-> 回写 `confirmed`/`rejected` 与 `finding_id`（Planner、Worker 默认集新增该工具，其他角色不变）。
+> 回写 `confirmed`/`rejected` 与 `finding_id`（Planner、Worker 默认集新增该工具，其他角色不变）；
+> P2-D = `add_intent.artifact_ids` 引用的本任务扫描截图由服务端 staging 到 Worker 运行目录 `evidence/`，
+> 经 `staged_artifacts` 进入 intent 上下文交给现有 `inspect_image`（不新增 Worker 工具）。
 > 定位：原生扫描面与任务执行（Planner → Worker → 验证 → Finding）之间的证据交接闭环。
 
 ## 0. 结论
@@ -175,7 +177,12 @@ Worker/Planner 的代码级提示（`finding_workflow.go` 的 `scanCandidateReso
 
 ### 3.4 方案 D（P2，可选）：把扫描截图交给 Worker 的 `inspect_image`
 
-**实施状态**：未实施（P1 / P2-C 落地后按需再排期）。
+**实施状态**：已落地（P2-D）。`add_intent` 新增 `artifact_ids`（≤4、去重，按任务归属、`kind=screenshot`、
+MIME 与 ≤10MiB 校验，写入 intent payload 同名字段）；Worker 启动时由 `server/scan_artifact_stage.go`
+的 `stageIntentScanArtifacts` 落到运行目录 `evidence/artifact-<id>.<ext>`（本地经 `os.Root` 写只读文件，
+远程走 TaskFS；源文件在 `confineScanArtifactPath` 之后再用 `os.Root` 逐级拒绝符号链接读取）；结果以
+`staged_artifacts`（`source_artifact_id`/`path`/`kind`/`content_type`，失败项带 `error`）并入
+`get_intent_context` 与 Worker 启动上下文；staging 失败 fail-open 并记录日志。
 
 **目标**：让扫描节点抓到的截图成为 Worker 视觉证据，而不是面板里才看得到的盲区。
 
@@ -220,13 +227,14 @@ Worker/Planner 的代码级提示（`finding_workflow.go` 的 `scanCandidateReso
 
 **阶段 3（可选，视觉）**：D
 
-- 归属/类型/大小校验失败时拒绝且不写入任何文件；staging 失败不影响 intent 执行；本地与远程 TaskFS 都落到 run dir `evidence/`；`inspect_image` 可读。
+- 已落地：归属/类型/大小校验失败时 `add_intent` 拒绝且不写入任何文件；staging 失败不影响 intent 执行（逐条失败原因进入 `staged_artifacts[].error`）；本地与远程 TaskFS 都落到 run dir `evidence/`；`inspect_image` 可读。
 
 **测试（落地时命名）**
 
 - `db`：`TestListScanJobCandidatesIncludesTemplateID`、`TestCountScanJobCandidates`、`TestResolveScanCandidateUpdatesState`
 - `agent`：`TestAddIntentValidatesScanCandidateIDs`、`TestIntentContextIncludesScanCandidates`、`TestListScanResultsCandidatePagination`
-- `server`：`TestStageIntentScreenshotArtifacts`
+- P2-D：`db.TestScanArtifactsForTaskIntentCtxScopesToTask`、`agent.TestAddIntentValidatesArtifactIDsPG`、
+  `server.TestStageIntentScreenshotArtifactsLocal` / `Remote` / `FailOpen` / `RefusesPathEscapeAndEvidenceSymlink`
 
 ## 6. 与既有文档的关系
 

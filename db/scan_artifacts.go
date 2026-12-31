@@ -170,6 +170,35 @@ FROM scan_artifacts WHERE id=$1`, id).
 	return &a, nil
 }
 
+// ScanArtifactsForTaskIntentCtx returns the requested artifacts that belong to
+// a scan job of taskID. Artifacts of another task are omitted so the caller
+// can reject ids it does not own without leaking their existence.
+func (s *ScanStore) ScanArtifactsForTaskIntentCtx(ctx context.Context, taskID int64, ids []int64) (map[int64]scan.Artifact, error) {
+	out := make(map[int64]scan.Artifact, len(ids))
+	if taskID <= 0 || len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT a.id, a.job_id, a.run_id, a.work_item_id, a.kind, a.filename, a.content_type,
+       a.size_bytes, a.sha256, a.storage_path, a.created_at
+FROM scan_artifacts a
+JOIN scan_jobs j ON j.id = a.job_id
+WHERE j.task_id=$1 AND a.id = ANY($2::bigint[])`, taskID, marshalInt64Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a scan.Artifact
+		if err := rows.Scan(&a.ID, &a.JobID, &a.RunID, &a.WorkItemID, &a.Kind, &a.Filename,
+			&a.ContentType, &a.SizeBytes, &a.SHA256, &a.StoragePath, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out[a.ID] = a
+	}
+	return out, rows.Err()
+}
+
 // ListScreenshotStoragePaths returns distinct screenshot storage paths after
 // the given cursor in ascending order. The thumbnail backfill uses it so
 // content-addressed duplicate rows are only processed once.

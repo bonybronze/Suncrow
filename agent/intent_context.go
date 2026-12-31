@@ -42,7 +42,25 @@ func (t *ToolSet) intentContext(ctx context.Context, id, before int64, limit int
 		return nil, err
 	}
 	t.appendIntentTrafficSignals(intent.Payload, out)
+	t.appendStagedIntentArtifacts(id, out)
 	return out, nil
+}
+
+// SetStagedIntentArtifacts records the scan screenshots staged for the
+// assigned intent so get_intent_context and the startup reference block can
+// report them without touching the filesystem again.
+func (t *ToolSet) SetStagedIntentArtifacts(intentID int64, items []StagedIntentArtifact) {
+	t.stagedArtifacts = items
+	t.stagedArtifactsIntent = intentID
+}
+
+func (t *ToolSet) appendStagedIntentArtifacts(id int64, out map[string]any) {
+	if id <= 0 || id != t.stagedArtifactsIntent || len(t.stagedArtifacts) == 0 {
+		return
+	}
+	out["staged_artifacts"] = t.stagedArtifacts
+	instruction, _ := out["instruction"].(string)
+	out["instruction"] = instruction + " staged_artifacts lists scan screenshots copied read-only into this run directory: inspect copied entries with inspect_image(image_path=<path>, purpose=security_clues). Entries with an error were not copied; continue without them."
 }
 
 const (
