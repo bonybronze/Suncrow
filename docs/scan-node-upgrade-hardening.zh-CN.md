@@ -52,6 +52,15 @@
 
 - 节点启动时通过 Docker inspect 获取自身容器的固定镜像摘要，并在后续心跳
   上报。
+- 容器 ID 识别不再只依赖 hostname：默认 Docker 容器的 hostname 是容器短 ID，
+  但自定义 `--hostname` / compose `hostname:` / host 网络会让 hostname 变成
+  运维名或宿主机名。此时改从 `/proc/self/mountinfo` 里 Docker 挂载的
+  `<data-root>/containers/<id>/{hostname,hosts,resolv.conf}` 源路径读取真实
+  容器 ID，cgroup v1 / systemd 路径作为第二兜底；`SUNCROW_SCAN_CONTAINER_ID`
+  仍然最优先。
+- helper 重建容器时保留运维自定义的 hostname（与 domainname）；Docker 默认的
+  短容器 ID hostname 不继承，让新容器得到自己的新容器 ID（否则新进程会认成
+  已删除的旧容器）；host / container 网络模式不显式写 Hostname。
 - helper 使用只读根文件系统、`--cap-drop=ALL`、`no-new-privileges` 和
   `--network none`，仅挂载 Docker socket 与节点状态目录。
 - 替换顺序改为：重命名旧容器 → 创建新容器 → **停止旧容器** → 启动新容器

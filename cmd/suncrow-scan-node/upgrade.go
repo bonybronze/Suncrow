@@ -26,6 +26,16 @@ import (
 var containerIDPattern = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
 var commandDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
+// Docker bind-mounts every container's state files from
+// <data-root>/containers/<id>/{hostname,hosts,resolv.conf}. The mount source
+// names the real container id even when the container hostname was overridden
+// (custom --hostname/network_mode: host, compose hostname:, ...).
+var containerMountIDPattern = regexp.MustCompile(`/containers/([0-9a-f]{64})/(?:hostname|hosts|resolv\.conf)`)
+
+// cgroup v1 and systemd cgroup drivers keep the container id in the unit or
+// hierarchy path; cgroup v2 inside the container usually shows "0::/".
+var containerCgroupIDPattern = regexp.MustCompile(`(?m)(?:^|/)docker[-/]([0-9a-f]{64})(?:\.scope)?(?:/|$)`)
+
 var (
 	upgradeHelperReadinessTimeout = 90 * time.Second
 	upgradeHelperPollInterval     = 500 * time.Millisecond
@@ -339,18 +349,53 @@ func (c *nodeClient) startUpgrade(ctx context.Context, command scan.NodeCommand)
 }
 
 func selfContainerID() (string, error) {
-	containerID := envOr("SUNCROW_SCAN_CONTAINER_ID", "")
-	if containerID == "" {
-		hostname, err := os.Hostname()
-		if err != nil {
-			return "", fmt.Errorf("resolve container id: %w", err)
+	if containerID := strings.TrimSpace(envOr("SUNCROW_SCAN_CONTAINER_ID", "")); containerID != "" {
+		if !containerIDPattern.MatchString(containerID) {
+			return "", fmt.Errorf("cannot prove this process is a Docker container (id %q); set SUNCROW_SCAN_CONTAINER_ID", containerID)
 		}
-		containerID = strings.TrimSpace(hostname)
+		return containerID, nil
 	}
-	if !containerIDPattern.MatchString(containerID) {
-		return "", fmt.Errorf("cannot prove this process is a Docker container (id %q); set SUNCROW_SCAN_CONTAINER_ID", containerID)
+	hostname, err := os.Hostname()
+	if err != nil {
+		return "", fmt.Errorf("resolve container id: %w", err)
 	}
-	return containerID, nil
+	hostname = strings.TrimSpace(hostname)
+	// Docker's default hostname is the container's short id. A custom
+	// --hostname (or host networking, where the hostname is the host's name)
+	// breaks that assumption, so fall back to the container id Docker exposes
+	// in /proc for every container it runs.
+	if containerIDPattern.MatchString(hostname) {
+		return hostname, nil
+	}
+	if containerID := containerIDFromProcMounts("/proc/self/mountinfo"); containerID != "" {
+		return containerID, nil
+	}
+	if containerID := containerIDFromProcCgroup("/proc/self/cgroup"); containerID != "" {
+		return containerID, nil
+	}
+	return "", fmt.Errorf("cannot prove this process is a Docker container (id %q); set SUNCROW_SCAN_CONTAINER_ID", hostname)
+}
+
+func containerIDFromProcMounts(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	if match := containerMountIDPattern.FindSubmatch(raw); match != nil {
+		return string(match[1])
+	}
+	return ""
+}
+
+func containerIDFromProcCgroup(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	if match := containerCgroupIDPattern.FindSubmatch(raw); match != nil {
+		return string(match[1])
+	}
+	return ""
 }
 
 // detectSelfImageDigest reports the pinned reference this container was
@@ -563,6 +608,8 @@ type dockerContainer struct {
 	ID     string `json:"Id"`
 	Name   string `json:"Name"`
 	Config struct {
+		Hostname   string            `json:"Hostname"`
+		Domainname string            `json:"Domainname"`
 		Image      string            `json:"Image"`
 		Env        []string          `json:"Env"`
 		Cmd        []string          `json:"Cmd"`
@@ -649,6 +696,12 @@ func (d *dockerAPI) create(ctx context.Context, name, image string, old *dockerC
 		"Labels":     old.Config.Labels,
 		"HostConfig": old.HostConfig,
 	}
+	if hostname := strings.TrimSpace(old.Config.Hostname); carryHostnameOver(hostname, old.ID, old.HostConfig) {
+		body["Hostname"] = hostname
+		if domainname := strings.TrimSpace(old.Config.Domainname); domainname != "" {
+			body["Domainname"] = domainname
+		}
+	}
 	var out struct {
 		ID string `json:"Id"`
 	}
@@ -659,6 +712,33 @@ func (d *dockerAPI) create(ctx context.Context, name, image string, old *dockerC
 		return "", errors.New("docker create returned no container id")
 	}
 	return out.ID, nil
+}
+
+// carryHostnameOver reports whether the replacement container should keep the
+// old container's hostname. Docker's default hostname is the container's own
+// (short) id: carrying that over would make the new process identify the
+// deleted old container, so only operator-chosen hostnames are kept. Host and
+// container network modes inherit the UTS hostname and reject an explicit
+// Hostname in the create request.
+func carryHostnameOver(hostname, oldID string, hostConfig json.RawMessage) bool {
+	hostname = strings.TrimSpace(hostname)
+	if hostname == "" {
+		return false
+	}
+	id := strings.ToLower(strings.TrimSpace(oldID))
+	if id != "" && strings.HasPrefix(id, strings.ToLower(hostname)) {
+		return false
+	}
+	var hc struct {
+		NetworkMode string `json:"NetworkMode"`
+	}
+	if err := json.Unmarshal(hostConfig, &hc); err == nil {
+		mode := strings.ToLower(strings.TrimSpace(hc.NetworkMode))
+		if mode == "host" || strings.HasPrefix(mode, "container:") || strings.HasPrefix(mode, "service:") {
+			return false
+		}
+	}
+	return true
 }
 
 func sanitizedUpgradeEnv(env []string) []string {

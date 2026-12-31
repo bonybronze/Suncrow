@@ -16,6 +16,7 @@ type fakeDockerContainer struct {
 	id           string
 	name         string
 	image        string
+	hostname     string
 	env          []string
 	running      bool
 	restartCount int
@@ -41,15 +42,16 @@ func (f *fakeDockerDaemon) handler() http.Handler {
 		switch {
 		case r.Method == http.MethodPost && path == "create":
 			var body struct {
-				Image string   `json:"Image"`
-				Env   []string `json:"Env"`
+				Image    string   `json:"Image"`
+				Env      []string `json:"Env"`
+				Hostname string   `json:"Hostname"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			f.containers[f.newID] = &fakeDockerContainer{
-				id: f.newID, name: r.URL.Query().Get("name"), image: body.Image, env: body.Env,
+				id: f.newID, name: r.URL.Query().Get("name"), image: body.Image, hostname: body.Hostname, env: body.Env,
 			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"Id":"` + f.newID + `"}`))
@@ -63,6 +65,7 @@ func (f *fakeDockerDaemon) handler() http.Handler {
 			var info dockerContainer
 			info.ID = container.id
 			info.Name = "/" + container.name
+			info.Config.Hostname = container.hostname
 			info.Config.Image = container.image
 			info.Config.Env = container.env
 			info.State.Running = container.running
@@ -261,5 +264,105 @@ func TestUpgradeResultFileRoundTrip(t *testing.T) {
 	clearUpgradeResult(dir)
 	if _, err := os.Stat(upgradeResultPath(dir)); !os.IsNotExist(err) {
 		t.Fatalf("result file was not removed: %v", err)
+	}
+}
+
+// A node deployed with a custom hostname (compose hostname:, --hostname or
+// host networking) must keep that hostname across the replacement; otherwise
+// the operator-facing hostname changes on every upgrade.
+func TestRunUpgradeHelperKeepsCustomHostname(t *testing.T) {
+	stateDir := t.TempDir()
+	digest := "sha256:" + strings.Repeat("e", 64)
+	oldID := strings.Repeat("a", 64)
+	newID := strings.Repeat("b", 64)
+	daemon := &fakeDockerDaemon{
+		containers: map[string]*fakeDockerContainer{
+			oldID: {
+				id: oldID, name: "suncrow-scan-node", image: "registry.example/scan:old",
+				hostname: "kali-132", env: []string{"KEEP_ME=1"}, running: true,
+			},
+		},
+		oldID: oldID, newID: newID,
+		targetVersion: "v1.1.0", targetDigest: digest, stateDir: stateDir,
+	}
+	socket := startFakeDocker(t, daemon)
+	err := runUpgradeHelper([]string{
+		"--container", oldID,
+		"--target", "registry.example/scan@" + digest,
+		"--target-version", "v1.1.0",
+		"--socket", socket,
+		"--command-id", "11",
+		"--state-dir", stateDir,
+	})
+	if err != nil {
+		t.Fatalf("runUpgradeHelper: %v", err)
+	}
+	next := daemon.containers[newID]
+	if next == nil || next.hostname != "kali-132" {
+		t.Fatalf("replacement hostname = %+v, want custom hostname carried over", next)
+	}
+}
+
+func TestCarryHostnameOver(t *testing.T) {
+	fullID := strings.Repeat("a", 64)
+	cases := []struct {
+		name       string
+		hostname   string
+		oldID      string
+		hostConfig string
+		want       bool
+	}{
+		{"custom hostname", "kali-132", fullID, `{"NetworkMode":"bridge"}`, true},
+		{"default short id hostname", fullID[:12], fullID, `{"NetworkMode":"bridge"}`, false},
+		{"default full id hostname", fullID, fullID, `{"NetworkMode":"bridge"}`, false},
+		{"empty hostname", "", fullID, `{"NetworkMode":"bridge"}`, false},
+		{"host network", "kali", fullID, `{"NetworkMode":"host"}`, false},
+		{"container network", "kali-132", fullID, `{"NetworkMode":"container:abcdef"}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := carryHostnameOver(tc.hostname, tc.oldID, json.RawMessage(tc.hostConfig)); got != tc.want {
+				t.Fatalf("carryHostnameOver(%q, %q, %s) = %v, want %v", tc.hostname, tc.oldID, tc.hostConfig, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestContainerIDFromProcFallbacks(t *testing.T) {
+	const id = "961e274a9248c0f1e4b6c5d3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3"
+	dir := t.TempDir()
+	mountinfo := filepath.Join(dir, "mountinfo")
+	lines := strings.Join([]string{
+		`693 421 0:55 / / rw,relatime - overlay overlay rw,upperdir=/var/lib/docker/overlay2/58820f958d39a6e973852199e4664cac12e05bcbb72f1688fca759e34e2b6ee6/diff`,
+		`892 693 8:1 /var/lib/docker/containers/` + id + `/hostname /etc/hostname rw,relatime - ext4 /dev/sda1 rw`,
+	}, "\n")
+	if err := os.WriteFile(mountinfo, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := containerIDFromProcMounts(mountinfo); got != id {
+		t.Fatalf("containerIDFromProcMounts = %q, want %q", got, id)
+	}
+	if got := containerIDFromProcMounts(filepath.Join(dir, "missing")); got != "" {
+		t.Fatalf("missing mountinfo = %q, want empty", got)
+	}
+
+	cgroup := filepath.Join(dir, "cgroup")
+	if err := os.WriteFile(cgroup, []byte("12:memory:/docker/"+id+"\n0::/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := containerIDFromProcCgroup(cgroup); got != id {
+		t.Fatalf("containerIDFromProcCgroup docker path = %q, want %q", got, id)
+	}
+	if err := os.WriteFile(cgroup, []byte("0::/system.slice/docker-"+id+".scope\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := containerIDFromProcCgroup(cgroup); got != id {
+		t.Fatalf("containerIDFromProcCgroup systemd scope = %q, want %q", got, id)
+	}
+	if err := os.WriteFile(cgroup, []byte("0::/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := containerIDFromProcCgroup(cgroup); got != "" {
+		t.Fatalf("containerIDFromProcCgroup empty cgroup = %q, want empty", got)
 	}
 }
