@@ -52,6 +52,7 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	tools = append(tools, s.findingSeverityTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
 	tools = append(tools, s.accessTools()...)   // target access tools (session/action ids only)
+	tools = append(tools, s.mailboxTools()...)  // disposable test mailbox tools (enabled provider required)
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] load failed: %v", err)
@@ -827,6 +828,7 @@ func (s *Server) seedOrchestrationTools() {
 	}
 	s.seedAccessTools()
 	s.seedFindingSeverityTools()
+	s.seedTestMailboxTools()
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
 	s.seedAutoGoalConstraintBindings()

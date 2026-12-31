@@ -129,10 +129,10 @@
   dry-run 取得一次性 `confirm_token`，confirm 调用强制 operator 审批并写审计。
 - Auto 能创建和修改 Skill/MCP，却没有把它们授权给 Agent 的平台工具；新资源创建后默认不可见，仍需人工
   在 UI/API 完成绑定，因此“创建成功”不等于“已经可用”（§5.18）。
-- **Skill 附带的脚本与参考资料在默认沙箱里不可达。** `Skill` meta-tool 给出的 Base directory 是面板进程
+- **【已修复 §5.19】Skill 附带的脚本与参考资料在默认沙箱里不可达。** `Skill` meta-tool 给出的 Base directory 是面板进程
   的 skills 路径，而 `SUNCROW_SANDBOX=required` 的 worker 只挂载任务工作目录，镜像和运行上下文都没有
-  `skills/`；文件工具也被限制在运行目录。51 个 Skill 中有 42 个把脚本、参考文档或 wordlist 放在同目录并
-  在 SKILL.md 中引用，加载后模型拿不到这些文件（§5.19）。
+  `skills/`；文件工具也被限制在运行目录。71 个 Skill 中有 62 个把脚本、参考文档或 wordlist 放在同目录并
+  在 SKILL.md 中引用，加载后模型拿不到这些文件（§5.19 已修复：每轮快照到运行目录 `.skills/<name>/`）。
 - `mcp_status` 不受 Agent 可见性约束：它向 `auto`、`worker`、`pentest` 返回全量 MCP server 名称、传输、
   tool 数量与未脱敏的最后一次连接错误，worker 能看到从未授权给自己的 MCP 元数据，错误文本还可能带出
   内部 URL 或远端返回片段（§5.20）。
@@ -306,7 +306,8 @@ Agent，用户可编辑或删除，见 `server/orchestration.go:1063`、`server/
   见 `agent/tools_insert.go:1046`。
 - **`worker`**：默认是 WorkerTools、`Read`、`Write`、`Edit`、`LS`、`Bash`、`Sleep`、`WebFetch`、
   `api-recon`、A13、`ask_operator`、`inspect_image`、`solve_captcha`、`mcp_status`、`get_finding_traffic`；
-  capture 开启时得到 TT4 + TA7。
+  capture 开启时得到 TT4 + TA7；配置了可用测试邮箱 provider 时还得到 `mailbox_create` / `mailbox_list` /
+  `mailbox_read`（默认关闭，未配置时不注入，创建邮箱时按 provider 优先级自动回退）。
   WorkerTools 含
   `get_intent_context`、`list_findings`、`report_finding`、`record_fact`、`record_coverage`、
   `insert_assets`、`list_assets`、`get_asset_context`、`ingest_asset_observations`、P3、
@@ -400,7 +401,7 @@ Agent，用户可编辑或删除，见 `server/orchestration.go:1063`、`server/
 | `goals` | 权限面最窄且符合职责，已接入统一治理 | 仅 `set_goals`/`set_constraints`（+`add_task_scope`），无 S/WebFetch/Skill/MCP；已走 `AugmentTools/ToolResolve` + 代码 allowlist，tools 表的禁用/解绑/schema 覆盖对 goals 生效，`add_task_scope` 已入 catalog 默认集（§5.3 已修复） |
 | `planner` | 规划工具基本匹配，但默认面仍偏宽（含执行类） | 默认 S + WebFetch（规划者不需要）；`add_company_scope` 已移出默认集、仅 `auto` 保留，显式重绑走 dry-run+审批+审计（§5.27 已修复）；FC5 建议已有任务范围（§5.25 已修复）；Skill/MCP 默认无是合理的 |
 | `mainagent` | 人机编排工具基本匹配，但含归属缺口 | 无 S/WebFetch 合理；`add_company_scope` 已移出默认集、仅 `auto` 保留，显式重绑走 dry-run+审批+审计（§5.27 已修复）；`get_finding_traffic` 归属校验缺位（§5.8）；FC5 范围缺口已修复（§5.25）；默认无 Skill/MCP 合理 |
-| `worker` | 工具面与“单 intent 执行者”匹配，但高危/元信息需收口 | 6 个 SDK 文件工具 + Bash/Sleep/WebFetch + `api-recon` + A13 + G7 + `ask_operator` + `inspect_image`/`solve_captcha` + `mcp_status` 等；`mcp_status` 可见面已收紧（§5.20）；traffic 归属（§5.8）；Skill 附件已按运行目录快照（§5.19）；A13 含 C2/payload/exec 高危动作（§5.24）；`api-recon` 依赖 Bash/python3/curl（§5.9） |
+| `worker` | 工具面与“单 intent 执行者”匹配，但高危/元信息需收口 | 6 个 SDK 文件工具 + Bash/Sleep/WebFetch + `api-recon` + A13 + G7 + `ask_operator` + `inspect_image`/`solve_captcha` + `mcp_status` 等；测试邮箱可用时另有 `mailbox_create/list/read`（默认关闭、创建时多 provider 回退，见 [`agent-test-mailbox-design.zh-CN.md`](agent-test-mailbox-design.zh-CN.md)）；`mcp_status` 可见面已收紧（§5.20）；traffic 归属（§5.8）；Skill 附件已按运行目录快照（§5.19）；A13 含 C2/payload/exec 高危动作（§5.24）；`api-recon` 依赖 Bash/python3/curl（§5.9） |
 | `auto` | 平台管理员/全局编排，默认集不含破坏性工具 | 无 S/WebFetch/Skill/MCP（代码硬排除）合理；任务型工具默认绑定已移除（§5.2、§5.7 已修复）；`delete_assets_by_host` 已移出默认绑定，仅管理员显式绑定后可用，且每次执行强制 dry-run 一次性 token + operator 审批 + 审计（§5.17 已修复）；`create/update` 有持久化审批，局部更新语义已修复（§5.14），授权闭环仍缺（§5.18） |
 | `pentest` | 已收敛为 chat-only 渗透助手（方案 B） | 任务型默认绑定已移除（§5.2）、prompt 改为 chat 专用并只引用真实可得的工具、`api-recon` 移出默认可见性（§5.11 已修复）；required 下无 Bash/WebFetch（§5.9）；`run_seconds=0` 为交互式对话本意（§5.12） |
 | `reporter` | 读取面越界、执行类能力多余 | 默认 6 个按参数 `task_id` 读取任意任务的工具（§5.13）；`get/bind_finding_traffic` 无来源归属校验（§5.8）；默认 S/WebFetch 代码固定但不能用（§5.9）；应只读来源任务并写报告；手工会话误露（§5.10） |
@@ -415,7 +416,7 @@ Agent，用户可编辑或删除，见 `server/orchestration.go:1063`、`server/
 | `goals` | 无 | 无 | `set_goals`、`set_constraints`、`add_task_scope`（本任务，**已接入统一装配+allowlist**） | 其它全部（Skill/MCP/host 增强对 goals 跳过，多余绑定被 allowlist 丢弃） |
 | `planner` | 无（可按领域推荐只读评审类，默认关） | 无 | 图/finding/fact/资产/公司只读、`expand_digest`、`knowledge_lookup`、`upsert_hypothesis`、`record_capability`、`add_intent`、`report_planning_wait`、`list_planning_continuations`、`prove_goal`、`kill_work`、`steer_work`、`report_finding`、`add_task_scope`、`list_untested_assets`、优先级工具、`create_scan_job`/`get_scan_status`/`list_scan_results`/`list_scan_profiles`、FC5、`get_finding_traffic`、capture 开启时 TA7 | S/WebFetch、`add_company_scope`、interactive shell、默认 Skill/MCP |
 | `mainagent` | 无 | 无 | 图/finding/fact/资产只读、`add_hint`、`add_intent`、`steer_work`、`set_goals`/`set_constraints`（本任务）、`create_scan_job`/`get_scan_status`/`list_scan_results`/`list_scan_profiles`、`report_finding`、`record_fact`、`add_task_scope`、`list_untested_assets`、FC5、`get_finding_traffic`、capture 开启时 TA7 | S/WebFetch、`add_company_scope`、interactive shell、默认 Skill/MCP；如“人工对话里用 Skill”有产品需求，则逐个显式授权并提示上下文限制 |
-| `worker` | `api-recon`（修复 §5.19 沙箱附件挂载后保留；也可按任务域推荐其它执行/评审 Skill，默认关） | 无 | 6 个 SDK 文件工具 + Bash/Sleep + WebFetch（task sandbox 内）、WorkerTools 执行/回读工具、A13 的执行与只读核心（C2/payload 等控制类动作按任务/审批显式启用）、`ask_operator`、`inspect_image`、`solve_captcha`、`get_finding_traffic`、P3、G7（可选）、TT4+TA7（capture 开启时）、任务凭据读写 | `mcp_status`（或按可见性过滤）、`access_file_write`/`access_upload`（继续默认不绑）、`add_company_scope`、默认 MCP；C2 listener/payload/stage/delete 等高危子集默认只给受审任务 |
+| `worker` | `api-recon`（修复 §5.19 沙箱附件挂载后保留；也可按任务域推荐其它执行/评审 Skill，默认关） | 无 | 6 个 SDK 文件工具 + Bash/Sleep + WebFetch（task sandbox 内）、WorkerTools 执行/回读工具、A13 的执行与只读核心（C2/payload 等控制类动作按任务/审批显式启用）、`ask_operator`、`inspect_image`、`solve_captcha`、`get_finding_traffic`、P3、G7（可选）、TT4+TA7（capture 开启时）、任务凭据读写；配置可用 provider 后按需获 `mailbox_create/list/read` | `mcp_status`（或按可见性过滤）、`access_file_write`/`access_upload`（继续默认不绑）、`add_company_scope`、默认 MCP；C2 listener/payload/stage/delete 等高危子集默认只给受审任务 |
 | `auto` | 无（代码硬排除） | 无（代码硬排除） | `list_tasks`、`list_llm_profiles`、`spawn_task`、`pause_task`、`resume_task`（§3.5 补）、`get_task_graph`、`list_task_findings`、`add_task_hint`、`get/list/search_task_worker_trace(s)`、`get_task_node_detail`、资产 `list/insert/ingest/get_asset_context`、`list_companies`、`add_company_scope`、`set_goals`/`set_constraints`（显式 task_id）、`mcp_status`（脱敏）、`create/update_skill`、`create/update_custom_tool`、`create/update_mcp`（全部保留持久化审批） | `report_finding`、`update_finding_report`、`get_finding_traffic`、`bind_finding_traffic`（无 task 上下文或语义不符）、`access_list`/`access_get`/`access_c2_list`（当前无 task 必失败）、`delete_assets_by_host`（已移出默认；管理员显式绑定后仍需 dry-run + 一次性 token + 强制 operator 审批 + 审计，§5.17 已修复） |
 | `pentest` | 无默认（**方案 B 已落地**；只读评审类可按需） | 无 | **方案 B（已落地 §5.11）**：chat-only 渗透助手——资产库读写 + 文件工具 + 可选 web_search/Skill/MCP；任务型执行引导操作员建任务（或让 Auto `spawn_task`）。方案 A（operator 批准 scope 的 task/sandbox 会话）留作中期可选升级 | `report_finding`、`list_findings`、凭据、`ask_operator`、A13、`api-recon`、默认 MCP 均已移出；`Bash`/`WebFetch` 仅在被注入时可用（required 的对话不注入） |
 | `reporter` | 无 | 无 | `update_finding_report`（限 `SourceTasks`）、`get_task_graph`/`list_task_findings`/`get_task_node_detail`/worker trace（全部限 `SourceTasks`）、`get_finding_traffic`（限 `SourceTasks`、只读） | 不带来源范围的 6 个任务读取工具、`bind_finding_traffic`、S/WebFetch（或明确标注为不可用的固定能力且不默认注入）、手工会话入口、默认 Skill/MCP |
@@ -490,7 +491,9 @@ Disabled 徽标。
 成立的 `SandboxRunInfo` 产品决策。Skill/MCP 授权（§5.18）、`enabled`（§5.16）、远程 MCP 边界（§5.15）与
 Skill 附属文件（§5.19）与 MCP 工具级白名单（§5.4）均已落地。其余高权限入口（任务归档、
 定时调度、拦截规则/审批、finding 导出/复测发起、FindingCase 人工决策、全局设置/LLM 配置）建议继续
-保持 operator-only，不因“补齐能力”而开放给模型。
+保持 operator-only，不因“补齐能力”而开放给模型。扫描候选到 Worker 的交接（候选下发、回写、截图交接）
+不在当前默认工具集内：观测已自动物化为资产、Worker 不需要扫描作业工具；独立优化方案见
+[`scan-candidate-worker-handoff-design.zh-CN.md`](scan-candidate-worker-handoff-design.zh-CN.md)。
 
 ## 4. 通用执行工具与 Skill/MCP
 
@@ -531,7 +534,7 @@ SDK `DefaultTools` 实际为 9 个：`Read`、`Write`、`Edit`、`MultiEdit`、`
 
 ### 4.2 Skills
 
-- 仓库当前包含 51 个 `skills/*/SKILL.md`。默认可见性只绑定 `api-recon → worker`（`pentest` 自 §5.11
+- 仓库当前包含 71 个 `skills/*/SKILL.md`。默认可见性只绑定 `api-recon → worker`（`pentest` 自 §5.11
   起默认不可见，旧库由一次性 `api_recon_pentest_unbind_v1` 关闭），其余 Skill
   都需在 Agent 上显式开启。见 `db/db.go:531`–`:532`。
 - 可见 Skill 会合成一个 `Skill` meta-tool；Skill 名称按目录 basename 匹配。加载 Skill 时，可以解锁其
@@ -541,22 +544,25 @@ SDK `DefaultTools` 实际为 9 个：`Read`、`Write`、`Edit`、`MultiEdit`、`
 - 注意授权联动：Agent 设置页的 Skill 全选会选中所有 Skill；若其中某个 Skill 声明了 `mcps:`（当前仅
   `rea`）且对应 server 已启用，该 MCP 的工具会随 Skill 解锁。批量授权时应提示，不能把“全选 Skill”
   当作“只读能力”。ScopeSentry 也进入同一 Skill 门控路径。
-- 当前 `skills/` 目录共 51 个：`api-recon`、`api-security`、`bbot-recon`、`browser-extension-review`、
-  `cicd-pipeline-review`、`client-storage-review`、`cloud-container-review`、`cloud-iac-review`、`cloud-iam-review`、
-  `cloud-serverless-review`、`cloud-storage-review`、`codeaudit`、`crypto-jwt-review`、`crypto-secrets-review`、
+- 当前 `skills/` 目录共 71 个：`api-gateway-review`、`api-recon`、`api-security`、`backup-resilience-review`、
+  `bbot-recon`、`browser-extension-review`、`cicd-pipeline-review`、`client-storage-review`、`cloud-container-review`、
+  `cloud-iac-review`、`cloud-iam-review`、`cloud-network-review`、`cloud-serverless-review`、`cloud-storage-review`、
+  `codeaudit`、`container-registry-review`、`container-runtime-review`、`crypto-jwt-review`、`crypto-secrets-review`、
   `crypto-tls-review`、`database-security-review`、`dns-security-review`、`edr-bypass-re`、`electron-security-review`、
-  `email-auth-review`、`ghidra`、`graphql-security-review`、`grpc-security-review`、
-  `hardware-firmware-review`、`identity-ad-review`、
-  `identity-sso-review`、`iot-device-review`、`llm-app-security-review`、`mobile-android-review`、
-  `mobile-ios-review`、`message-broker-review`、`network-internal-review`、`network-service-review`、
-  `ot-network-review`、`patch-diff`、
-  `pentest-report`、`playwright-cli`、`rea`、`recon-asset-intake`、`scopesentry`、`suncrow-scan-ops`、
-  `supply-chain-intake-review`、`third-party-code-review`、`vuln-triage`、`web-authz-review`、`web-edge-review`、
-  `web-file-access-review`、`web-injection-review`、`web-ssrf-review`、`web-xss-review`、
-  `wireless-security-review`。
-- 51 个 Skill 中 42 个带 `scripts/`、`references/`、`wordlists/` 等附属文件，并在 SKILL.md 中直接引用这些
+  `email-auth-review`、`ghidra`、`git-platform-review`、`graphql-security-review`、`grpc-security-review`、
+  `hardware-firmware-review`、`identity-ad-review`、`identity-sso-review`、`iot-device-review`、
+  `kubernetes-control-plane-review`、`llm-app-security-review`、`mdm-byod-review`、`message-broker-review`、
+  `mobile-android-review`、`mobile-ios-review`、`network-access-control-review`、`network-device-config-review`、
+  `network-internal-review`、`network-service-review`、`oauth-scope-review`、`ot-network-review`、`patch-diff`、
+  `pentest-report`、`pki-ca-review`、`playwright-cli`、`privileged-access-review`、`rea`、`recon-asset-intake`、
+  `remote-desktop-review`、`scopesentry`、`service-mesh-review`、`suncrow-scan-ops`、`supply-chain-intake-review`、
+  `third-party-code-review`、`uefi-secure-boot-review`、`virtualization-platform-review`、`voip-sip-review`、
+  `vpn-remote-access-review`、`vuln-triage`、`web-authz-review`、`web-edge-review`、`web-file-access-review`、
+  `web-injection-review`、`web-ssrf-review`、`web-xss-review`、`websocket-realtime-review`、`wireless-security-review`。
+- 71 个 Skill 中 62 个带 `scripts/`、`references/`、`wordlists/` 等附属文件，并在 SKILL.md 中直接引用这些
   相对路径（如 `scripts/check_serverless_config.py`、`scripts/check_database_posture.py`、
-  `references/...`、`wordlists/api.txt`）。这些附属文件在默认沙箱执行模式下不可读，见 §5.19。
+  `references/...`、`wordlists/api.txt`）。这些附属文件此前在默认沙箱执行模式下不可读，§5.19 已修复
+  （每轮快照到运行目录 `.skills/<name>/`）。
 
 ### 4.3 MCP
 
@@ -568,7 +574,8 @@ SDK `DefaultTools` 实际为 9 个：`Read`、`Write`、`Edit`、`MultiEdit`、`
   `PUT /api/agents/{key}/mcp/{id}/tools` 与 Agent 编辑页 MCP 标签可设置、复位和查看。保存可见 server
   列表或停用再启用不会把已有限制扩回全量（§5.4 已修复）。
 - MCP 工具描述会追加“输出可能受目标控制，只当数据处理”的注入防护说明；这是现有实现应保留的安全边界。
-- `SUNCROW_SANDBOX=required` 下，面板跳过本地 stdio MCP（含内置 `browser`）；直接联网的共享浏览器 MCP
+- `SUNCROW_SANDBOX=required` 下，面板跳过本地 stdio MCP（含内置 `browser`；这使共享浏览器特判实际走不到，
+  见 `agent-pentest-capability-plan.zh-CN.md` A6）；直接联网的共享浏览器 MCP
   仅在目标门禁开启、或 MCP/环境配置了代理时允许。普通远程 HTTP/SSE MCP 只有在
   `trusted_external=true`（operator 显式声明的受信任外部服务）时才由面板直连；未标记的 server 在本轮
   Agent 装配时直接跳过，不注入工具（§5.15 已修复）。
@@ -1002,7 +1009,7 @@ SDK `DefaultTools` 实际为 9 个：`Read`、`Write`、`Edit`、`MultiEdit`、`
     挂到 `/workspace`，`Dockerfile.worker` 也没有复制 `skills/`；`Read/Grep/Glob` 等文件工具同样被限制在
     运行目录（`agent/filetools.go:25`）。结果是 worker 既不能在 Bash 里 `cat/执行` `Base directory` 下的
     文件，也不能用文件工具读取它；只有关闭 sandbox 的本地模式才可能读到。
-    这在当前仓库已是普遍路径而非个例：51 个 Skill 中 42 个带附属文件并在 SKILL.md 中引用；最近新增的
+    这在当前仓库已是普遍路径而非个例：71 个 Skill 中 62 个带附属文件并在 SKILL.md 中引用；最近新增的
     `cloud-serverless-review` 给出 `python skills/cloud-serverless-review/scripts/check_serverless_config.py`
     的示例命令，`database-security-review`、`dns-security-review` 与 `graphql-security-review` 也分别附带了
     `scripts/check_database_posture.py`、`scripts/check_dns_posture.py`、`scripts/check_graphql_posture.py`
@@ -1806,7 +1813,7 @@ conflict 返回当前值、幂等、reason 必填与 HTTP `High`→`high` 规范
   的过滤规则 → 同步更新本文 §2–§5 及 §3.4 的目标默认分配。
 - 改 `seedOrchestrationTools`、`seedAutoDefaultBindings` 或各 `seedXxxBindings` 一次性迁移 → 重新核对并
   同步本文 §3.3、§4.4 的默认绑定口径。
-- 增删 `skills/` 目录（当前 51 个）、给 Skill 新增 `scripts/`/`references/` 等附属文件、改
+- 增删 `skills/` 目录（当前 71 个）、给 Skill 新增 `scripts/`/`references/` 等附属文件、改
   `builtinSkillVisibility` 或 Skill 的 `mcps:` 声明 → 同步更新本文 §4 与 §5.19；若 Skill 依赖附属文件，
   必须同时确认 required 沙箱内可读。
 - 改 worker/runner 镜像、`sandbox.DockerBackend` 挂载、`TaskFS` 或 `Skill` meta-tool 的路径展示 → 同步核对

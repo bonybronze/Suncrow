@@ -3137,6 +3137,39 @@ export interface NoiseStatus {
   }[];
 }
 
+export type TestMailboxProviderName = "imap" | "dropmail" | "guerrilla" | "maildrop";
+
+// GET/PUT /api/settings/test-mailbox. The password is write-only: GET exposes
+// only password_set; PUT may omit it (keep), set a non-empty value, or send ""
+// explicitly to clear it.
+export interface TestMailboxConfig {
+  providers: TestMailboxProviderName[];
+  available: TestMailboxProviderName[];
+  priority: TestMailboxProviderName[];
+  imap: {
+    domain: string;
+    host: string;
+    port: number;
+    tls: "tls" | "starttls" | "none";
+    username: string;
+    password_set: boolean;
+    folder: string;
+  };
+}
+
+export interface TestMailboxConfigUpdate {
+  providers?: TestMailboxProviderName[];
+  imap?: {
+    domain?: string;
+    host?: string;
+    port?: number;
+    tls?: "tls" | "starttls" | "none";
+    username?: string;
+    password?: string;
+    folder?: string;
+  };
+}
+
 // GET /api/system/geoip: installed country database, update state and coverage.
 export interface GeoIPStatus {
   configured: boolean;

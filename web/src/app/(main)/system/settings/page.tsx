@@ -35,6 +35,7 @@ import { NoiseProfileCard } from "./noise-profile-card";
 import { RiskReviewCard } from "./risk-review-card";
 import { SettingsCardDescription } from "./settings-card-description";
 import { SettingsLayout } from "./settings-layout";
+import { TestMailboxCard } from "./test-mailbox-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
@@ -556,6 +557,13 @@ export default function SystemSettingsPage() {
                   </CardContent>
                 </Card>
               ),
+            },
+            {
+              id: "test-mailbox",
+              title: t("Test mailbox"),
+              keywords:
+                "test mailbox disposable email verification otp imap dropmail guerrilla maildrop 测试邮箱 一次性邮箱 验证邮件 验证码 注册 找回密码",
+              content: <TestMailboxCard />,
             },
             {
               id: "python",

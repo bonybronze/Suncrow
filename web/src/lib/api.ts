@@ -2805,6 +2805,9 @@ export const api = {
   settings: () => get<Settings>(`/settings`),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
+  testMailboxSettings: () => get<import("@/lib/types").TestMailboxConfig>(`/settings/test-mailbox`),
+  setTestMailboxSettings: (patch: import("@/lib/types").TestMailboxConfigUpdate) =>
+    put<import("@/lib/types").TestMailboxConfig>(`/settings/test-mailbox`, patch),
   geoipStatus: () => get<import("@/lib/types").GeoIPStatus>(`/system/geoip`),
   setGeoipSettings: (patch: { auto_update?: boolean; source?: string; license_key?: string }) =>
     put<import("@/lib/types").GeoIPStatus>(`/system/geoip`, patch),

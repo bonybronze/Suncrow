@@ -106,6 +106,7 @@ type Server struct {
 	browser                  *sharedBrowser
 	sharedBrowserOn          bool
 	sharedBrowserLockTimeout time.Duration
+	mailbox                  mailboxRuntime
 
 	// Side-channel vision tools (server/vision.go): per-profile concurrency and
 	// pacing independent of the Norma text provider's limiter, plus the
@@ -437,9 +438,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		domainReg := s.buildDomainReg()
 		wireToolsWithSettings(m.pg, domainReg, m.AgentTrafficBindingEnabled, m.TrafficEnabled) // built-in tools table: filter per agent + override description/schema + inject defaults
 		claimAgentHooks(m.pg)                                                                  // remember the owner so Manager.Close clears these hooks
-		seedPrompts(m.pg)                                                                      // seed built-in agent default prompt bodies into agent_prompts (only when empty)
-		warnBrokenSkills(s.skillDir)                                                           // surface skills whose frontmatter silently failed to parse
-		s.seedOrchestrationTools()                                                             // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		agent.SetTestMailboxEnabled(s.mailboxEnabled)
+		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
+		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
+		s.seedOrchestrationTools()   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -1549,6 +1551,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/settings", perm.SystemAdmin, s.getSettings)
 	s.handle(mux, "PUT /api/settings", perm.SystemAdmin, s.putSettings)
 	s.handle(mux, "GET /api/settings/noise", perm.SystemAdmin, s.noiseStatus) // current noise profile + per-host counters (no reset)
+	s.handle(mux, "GET /api/settings/test-mailbox", perm.SystemAdmin, s.getTestMailboxSettings)
+	s.handle(mux, "PUT /api/settings/test-mailbox", perm.SystemAdmin, s.putTestMailboxSettings)
 	s.handle(mux, "GET /api/system/geoip", perm.SystemAdmin, s.getGeoIPStatus)
 	s.handle(mux, "GET /api/system/control-plane", perm.SystemAdmin, s.getControlPlane)
 	s.handle(mux, "PUT /api/system/geoip", perm.SystemAdmin, s.putGeoIPSettings)

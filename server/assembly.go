@@ -50,6 +50,7 @@ func releaseAgentHooks(pg *db.DB) {
 	agent.SetToolResolve(nil)
 	agent.SetFindingTrafficBindingEnabled(nil)
 	agent.SetTrafficCaptureEnabled(nil)
+	agent.SetTestMailboxEnabled(nil)
 	agent.SetPromptOverride(nil)
 	agent.SetWrapupOverride(nil)
 	agent.SetWrapupMaxTurnsOverride(nil)

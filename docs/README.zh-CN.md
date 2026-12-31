@@ -35,6 +35,8 @@ English: [Documentation index](README.md)
 | --- | --- | --- |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 组件架构图与代码级地图：资产/探索图、包职责、执行流程与信任边界。 | 参考 |
 | [`agent-capability-matrix.zh-CN.md`](agent-capability-matrix.zh-CN.md) | Agent 角色、默认有效工具、Skills/MCP 注入、finding 等级能力与优化优先级。 | 参考 |
+| [`agent-pentest-capability-plan.zh-CN.md`](agent-pentest-capability-plan.zh-CN.md) | Agent 渗透能力优化总方案（全员）：Planner 扫描档位路由、扫描候选/流量信号交接、Skill 推荐包、认证态、浏览器、retester 证据缺口。 | 设计 / 待评审 |
+| [`agent-test-mailbox-design.zh-CN.md`](agent-test-mailbox-design.zh-CN.md) | Agent 测试邮箱（多 provider 一次性邮箱）：服务端 host tool + 自有域 catch-all/IMAP、DropMail、Guerrilla Mail、Maildrop，创建时失败自动回退，用于注册验证、找回密码、邀请、邮箱 OTP 等收信流程。 | 已落地 |
 | [`ai-guardrails.zh-CN.md`](ai-guardrails.zh-CN.md) | 确定性 AI 护栏、规则优先级、目标门禁、审批与加固基线。 | 指南 / 参考 |
 | [`ai-guardrail-auto-tuning.zh-CN.md`](ai-guardrail-auto-tuning.zh-CN.md) | AI 护栏自动优化机制：审批统计、噪声识别、规则收窄建议与迭代路线。 | 设计 / 路线图 |
 | [`managed-execution-scope-and-audit.md`](managed-execution-scope-and-audit.md) | 托管执行、范围约束与访问审计设计。 | 参考 |
@@ -68,6 +70,7 @@ English: [Documentation index](README.md)
 | 文档 | 内容 | 状态 |
 | --- | --- | --- |
 | [`scan-plane-roadmap.zh-CN.md`](scan-plane-roadmap.zh-CN.md) | 原生扫描面架构、里程碑、当前状态与剩余工作。 | 路线图 / 参考 |
+| [`scan-candidate-worker-handoff-design.zh-CN.md`](scan-candidate-worker-handoff-design.zh-CN.md) | 扫描候选到 Worker 验证的证据交接：候选随 intent 下发、列表计数修复、结果回写与截图交接。 | 设计 / 待评审 |
 | [`tool-inventory.zh-CN.md`](tool-inventory.zh-CN.md) | 执行层、固定版本扫描引擎、工作流与镜像差异；Agent 有效能力以 `agent-capability-matrix.zh-CN.md` 为准。 | 参考 |
 | [`scan-content-quality.zh-CN.md`](scan-content-quality.zh-CN.md) | 内置指纹与字典的发布门禁，包括可复现指标。 | 指南 |
 | [`scan-content-sources.zh-CN.md`](scan-content-sources.zh-CN.md) | 经过校验的内容源生命周期与发布方式。 | 指南 |
@@ -118,6 +121,7 @@ English: [Documentation index](README.md)
 | [`theme-audit.zh-CN.md`](theme-audit.zh-CN.md) | 11 套主题审查：现状差异、运行时接入缺口、可访问性风险与已落地优化方案。 | 设计 / 已实施 |
 | [`async-export-jobs-design.zh-CN.md`](async-export-jobs-design.zh-CN.md) | 导出任务异步化：统一后台 worker、进度与心跳、铃铛通知、账户设置导出记录，以及企业 / 资产页 / 漏洞导出的接口与参数快照契约。 | 设计 / 待实施 |
 | [`user-management.zh-CN.md`](user-management.zh-CN.md) | 用户、角色、会话、审计、OIDC 身份绑定与安全规则。 | 设计 / 参考 |
+| [`phishing-simulation-menu-group-design.zh-CN.md`](phishing-simulation-menu-group-design.zh-CN.md) | 一体化钓鱼演练模块：同一菜单、对象、内容、活动、链接、审批与报告下联动意识演练和 Evilginx 等价会话对抗场景；含真实代码接入矩阵、权限与 step-up、默认关闭的 AI 辅助内容草稿、导出分级与下载时再授权、网关和证据 worker、KMS、接口、迁移回滚、协议矩阵、分阶段验收。 | 设计定稿 / 待实施 |
 | [`browser-navigation.md`](browser-navigation.md) | 本地开发与嵌入/静态构建的浏览器导航规则。 | 参考 |
 | [`install-video-script.md`](install-video-script.md) | 安装/演示录屏脚本。 | 参考 |
 | [`operator-advisory-review.md`](operator-advisory-review.md) | 外部漏洞通告的操作员审核流程。 | 参考 |

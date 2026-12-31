@@ -121,7 +121,10 @@ var (
 	// Resource-plane directory connectors: LDAP bind credentials and Entra
 	// client secrets/certificate private keys are write-only through the API.
 	colAssetPlaneCredential = secretColumn{"asset_plane_sources", "credential", false, ""}
-	secretColumns           = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress, colAssetSourceCredential, colAppStoreConnectorCredential, colScanDiscoveryConfig, colWebshellSecret, colC2Credential, colAssetIngestHookSecret, colAssetIngestHookHeaders, colAssetPlaneCredential}, secretSettingColumns()...)
+	// Agent test mailboxes: provider session state (DropMail token/session id,
+	// Guerrilla sid_token) is a capability that reads the mailbox.
+	colTestMailboxState = secretColumn{"test_mailboxes", "state", false, ""}
+	secretColumns       = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource, colProxyPoolAddress, colAssetSourceCredential, colAppStoreConnectorCredential, colScanDiscoveryConfig, colWebshellSecret, colC2Credential, colAssetIngestHookSecret, colAssetIngestHookHeaders, colAssetPlaneCredential, colTestMailboxState}, secretSettingColumns()...)
 )
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".
@@ -129,6 +132,7 @@ var (
 var secretSettingKeys = []string{
 	"brave_search_api_key", "tavily_search_api_key", "keenable_search_api_key",
 	"web_search_proxy", "global_proxy", "geoip_maxmind_license_key",
+	"test_mailbox_imap_password",
 }
 
 func secretSettingColumns() []secretColumn {
