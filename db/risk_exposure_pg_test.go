@@ -86,7 +86,9 @@ SELECT id FROM asset_refs WHERE plane = 'external' AND local_id = $1`, assetID).
 	}
 	if len(summary.LeadGroups) != 1 || summary.LeadGroups[0].ProductKey != "widget" ||
 		summary.LeadGroups[0].Assets != 1 || summary.LeadGroups[0].CVEs != 1 ||
-		summary.LeadGroups[0].ConfirmedPresenceAssets != 0 || summary.LeadGroups[0].OldestFirstSeen == "" {
+		summary.LeadGroups[0].ConfirmedPresenceAssets != 0 || summary.LeadGroups[0].OldestFirstSeen == "" ||
+		summary.LeadGroups[0].KEVCVEs != 1 || summary.LeadGroups[0].MaxCVSS != 8.0 ||
+		summary.LeadGroups[0].OverdueKEVCVEs != 1 || summary.LeadGroups[0].NextKEVDueAt != "" {
 		t.Fatalf("lead groups = %+v", summary.LeadGroups)
 	}
 	if summary.OverdueKEV.ConfirmedCVEs != 1 || summary.OverdueKEV.LeadCVEs != 0 {

@@ -5397,6 +5397,10 @@ export interface RiskLeadGroup {
   leads: number;
   confirmed_presence_assets: number;
   oldest_first_seen: string;
+  kev_cves?: number;
+  max_cvss?: number;
+  overdue_kev_cves?: number;
+  next_kev_due_at?: string;
 }
 
 export interface RiskExposureOverview {
@@ -5443,6 +5447,7 @@ export interface RiskLead {
   presence_state: "unverified" | "confirmed" | string;
   first_seen: string;
   last_seen: string;
+  disclosed_at?: string;
 }
 
 export interface RiskLeadPage {

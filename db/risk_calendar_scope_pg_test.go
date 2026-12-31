@@ -257,7 +257,8 @@ UPDATE risk_intel_leads SET presence_state = 'confirmed' WHERE cve_id = $1 AND p
 	lead := page.Leads[0]
 	if lead.CVEID != cveID || lead.Title != "Lead list" || lead.Severity != "critical" || !lead.KEV ||
 		lead.ProductName != "Acme Alpha" || lead.Reason != "version_missing" ||
-		lead.AssetRefID != refID || lead.AssetName == "" || lead.FirstSeen == "" {
+		lead.AssetRefID != refID || lead.AssetName == "" || lead.FirstSeen == "" ||
+		lead.CVSS < 9.79 || lead.CVSS > 9.81 || lead.DisclosedAt != "2024-01-01" {
 		t.Fatalf("lead row = %+v", lead)
 	}
 	page, err = store.ListRiskLeads(ctx, RiskLeadFilter{CompanyID: companyID, Status: "confirmed"})

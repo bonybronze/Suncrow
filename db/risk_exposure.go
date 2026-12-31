@@ -34,13 +34,17 @@ type RiskExposureCounts struct {
 }
 
 type RiskLeadGroup struct {
-	ProductKey              string `json:"product_key"`
-	ProductName             string `json:"product_name"`
-	Assets                  int    `json:"assets"`
-	CVEs                    int    `json:"cves"`
-	Leads                   int    `json:"leads"`
-	ConfirmedPresenceAssets int    `json:"confirmed_presence_assets"`
-	OldestFirstSeen         string `json:"oldest_first_seen"`
+	ProductKey              string  `json:"product_key"`
+	ProductName             string  `json:"product_name"`
+	Assets                  int     `json:"assets"`
+	CVEs                    int     `json:"cves"`
+	Leads                   int     `json:"leads"`
+	ConfirmedPresenceAssets int     `json:"confirmed_presence_assets"`
+	OldestFirstSeen         string  `json:"oldest_first_seen"`
+	KEVCVEs                 int     `json:"kev_cves"`
+	MaxCVSS                 float64 `json:"max_cvss"`
+	OverdueKEVCVEs          int     `json:"overdue_kev_cves"`
+	NextKEVDueAt            string  `json:"next_kev_due_at"`
 }
 
 type RiskOverdueKEV struct {
@@ -84,6 +88,7 @@ type RiskLead struct {
 	PresenceState string  `json:"presence_state"`
 	FirstSeen     string  `json:"first_seen"`
 	LastSeen      string  `json:"last_seen"`
+	DisclosedAt   string  `json:"disclosed_at"`
 }
 
 type RiskLeadFilter struct {
@@ -135,7 +140,8 @@ SELECT l.id, l.cve_id, COALESCE(c.title, ''), COALESCE(c.severity, ''), COALESCE
        l.company_id, COALESCE(comp.name, ''),
        l.product_key, l.product_name, l.vendor, l.reason, l.version_state, l.presence_state,
        COALESCE(to_char(l.first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
-       COALESCE(to_char(l.last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '')
+       COALESCE(to_char(l.last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
+       COALESCE(c.disclosed_at::text, '')
 FROM risk_intel_leads l
 JOIN risk_intel_cves c ON c.cve_id = l.cve_id
 JOIN asset_refs r ON r.id = l.asset_ref_id
@@ -156,6 +162,7 @@ LIMIT $4 OFFSET $5`, filter.CompanyID, filter.ProductKey, filter.Status, filter.
 			&lead.CompanyID, &lead.CompanyName,
 			&lead.ProductKey, &lead.ProductName, &lead.Vendor, &lead.Reason,
 			&lead.VersionState, &lead.PresenceState, &lead.FirstSeen, &lead.LastSeen,
+			&lead.DisclosedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -212,8 +219,13 @@ SELECT l.product_key,
        count(DISTINCT l.cve_id),
        count(*),
        count(DISTINCT l.asset_ref_id) FILTER (WHERE l.presence_state = 'confirmed'),
-       COALESCE(to_char(min(l.first_seen) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '')
+       COALESCE(to_char(min(l.first_seen) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
+       count(DISTINCT l.cve_id) FILTER (WHERE c.kev_added_at IS NOT NULL),
+       COALESCE(MAX(c.cvss), 0),
+       count(DISTINCT l.cve_id) FILTER (WHERE c.kev_due_at IS NOT NULL AND c.kev_due_at < CURRENT_DATE),
+       COALESCE(to_char(min(c.kev_due_at) FILTER (WHERE c.kev_due_at >= CURRENT_DATE), 'YYYY-MM-DD'), '')
 FROM risk_intel_leads l
+JOIN risk_intel_cves c ON c.cve_id = l.cve_id
 WHERE l.active AND ($1 = 0 OR l.company_id = $1)
 GROUP BY l.product_key
 ORDER BY count(DISTINCT l.asset_ref_id) DESC, count(DISTINCT l.cve_id) DESC, l.product_key
@@ -224,7 +236,8 @@ LIMIT 20`, companyID)
 	for groupRows.Next() {
 		var item RiskLeadGroup
 		if err := groupRows.Scan(&item.ProductKey, &item.ProductName, &item.Assets, &item.CVEs,
-			&item.Leads, &item.ConfirmedPresenceAssets, &item.OldestFirstSeen); err != nil {
+			&item.Leads, &item.ConfirmedPresenceAssets, &item.OldestFirstSeen,
+			&item.KEVCVEs, &item.MaxCVSS, &item.OverdueKEVCVEs, &item.NextKEVDueAt); err != nil {
 			groupRows.Close()
 			return nil, err
 		}

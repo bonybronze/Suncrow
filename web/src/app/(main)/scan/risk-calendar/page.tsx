@@ -12,9 +12,11 @@ import {
   ChevronRightIcon,
   ChevronUpIcon,
   ExternalLinkIcon,
+  LayersIcon,
   RadarIcon,
   ServerIcon,
   ShieldAlertIcon,
+  WrenchIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -27,6 +29,7 @@ import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
@@ -35,7 +38,7 @@ import type { RiskCalendarAsset, RiskCalendarEvent, RiskCalendarFinding, RiskCal
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID, useCompanyStore } from "@/stores/company/company-store";
 
-import { RiskExposureOverview } from "./_components/risk-exposure-overview";
+import { RiskExposureWorkbench } from "./_components/risk-exposure-workbench";
 import { RiskQueuePanel } from "./_components/risk-queue-panel";
 
 function pad(n: number): string {
@@ -167,42 +170,6 @@ function weekdayLabels(): string[] {
     new Intl.DateTimeFormat(intlLocale, { weekday: "short" }).format(
       new Date(base.getFullYear(), base.getMonth(), base.getDate() + i),
     ),
-  );
-}
-
-function KpiCard({
-  label,
-  value,
-  sub,
-  icon: Icon,
-  tone,
-}: {
-  label: string;
-  value: React.ReactNode;
-  sub?: React.ReactNode;
-  icon: React.ElementType;
-  tone?: string;
-}) {
-  return (
-    <Card className="flex h-full flex-col p-4">
-      <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-        <Icon className="size-3.5" />
-        {label}
-      </div>
-      <div className={cn("mt-2 text-2xl font-semibold tabular-nums", tone)}>{value}</div>
-      {sub ? <div className="mt-1 text-[10px] text-muted-foreground">{sub}</div> : null}
-    </Card>
-  );
-}
-
-function DayMetric({ label, value, tone }: { label: string; value: React.ReactNode; tone?: string }) {
-  return (
-    <div className="flex h-full min-w-0 flex-col rounded-lg border bg-muted/20 px-2 py-2 @min-[270px]/overview:px-2.5">
-      <div className="text-[10px] leading-tight text-muted-foreground">{label}</div>
-      <div className={cn("mt-auto pt-0.5 text-base font-semibold tabular-nums @min-[270px]/overview:text-lg", tone)}>
-        {value}
-      </div>
-    </div>
   );
 }
 
@@ -431,7 +398,8 @@ export default function RiskCalendarPage() {
   const [loadingMore, setLoadingMore] = React.useState<"events" | "findings" | "">("");
   const [syncing, setSyncing] = React.useState(false);
   const [error, setError] = React.useState("");
-  const [mode, setMode] = React.useState<"queue" | "calendar">("queue");
+  const [queueState] = useQueryState("state", "");
+  const [view, setView] = React.useState<"workbench" | "calendar" | "queue">(queueState ? "queue" : "workbench");
   const [inspectorTab, setInspectorTab] = React.useState<"external" | "internal" | "kev">("external");
   const [industryMode, setIndustryMode] = React.useState(false);
   const [industryDays, setIndustryDays] = React.useState(90);
@@ -470,6 +438,10 @@ export default function RiskCalendarPage() {
   React.useEffect(() => {
     if (industryMode) setInspectorTab("external");
   }, [industryMode]);
+
+  React.useEffect(() => {
+    if (queueState) setView("queue");
+  }, [queueState]);
 
   const syncNow = async () => {
     setSyncing(true);
@@ -613,50 +585,53 @@ export default function RiskCalendarPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Tabs value={view} onValueChange={(value) => setView(value as typeof view)}>
+          <TabsList>
+            <TabsTrigger value="workbench" className="gap-1.5">
+              <LayersIcon className="size-3.5" />
+              {t("Exposure workbench")}
+            </TabsTrigger>
+            <TabsTrigger value="calendar" className="gap-1.5">
+              <CalendarDaysIcon className="size-3.5" />
+              {t("Calendar view")}
+            </TabsTrigger>
+            <TabsTrigger value="queue" className="gap-1.5">
+              <WrenchIcon className="size-3.5" />
+              {t("Advanced queue")}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <CalendarDaysIcon className="size-3.5" />
           {syncText}
         </span>
         {data?.sync.last_error ? (
-          <span className="max-w-full break-words text-amber-500">
+          <span className="max-w-full break-words text-[11px] text-amber-500">
             {t("Sync failed: {error}", { error: data.sync.last_error.slice(0, 240) })}
           </span>
         ) : null}
         {sourceErrors.length ? (
-          <span className="text-amber-500">
+          <span className="text-[11px] text-amber-500">
             {t("Source issues: {sources}", { sources: sourceErrors.map(([name]) => name).join(", ") })}
           </span>
         ) : null}
         {data?.as_of ? (
-          <span className="ml-auto">
+          <span className="ml-auto text-[11px] text-muted-foreground">
             {t("As of {time} ({timezone})", { time: formatShortDateTime(data.as_of), timezone: data.timezone })}
           </span>
         ) : null}
       </div>
 
-      <RiskExposureOverview companyId={companyId} refreshKey={data?.as_of ?? ""} />
+      {view === "workbench" ? <RiskExposureWorkbench companyId={companyId} refreshKey={data?.as_of ?? ""} /> : null}
 
-      <Tabs value={mode} onValueChange={(value) => setMode(value as typeof mode)}>
-        <TabsList>
-          <TabsTrigger value="queue" className="gap-1.5">
-            <ShieldAlertIcon className="size-3.5" />
-            {t("Triage queue")}
-          </TabsTrigger>
-          <TabsTrigger value="calendar" className="gap-1.5">
-            <CalendarDaysIcon className="size-3.5" />
-            {t("Calendar view")}
-          </TabsTrigger>
-        </TabsList>
-      </Tabs>
+      {view === "queue" ? <RiskQueuePanel companyId={companyId} /> : null}
 
-      {mode === "queue" ? (
-        <RiskQueuePanel companyId={companyId} />
-      ) : (
+      {view === "calendar" ? (
         <>
           {error ? <Card className="border-rose-500/30 bg-rose-500/5 p-3 text-xs text-rose-500">{error}</Card> : null}
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
             <div className="inline-flex rounded-lg border bg-muted/20 p-0.5">
               <button
                 type="button"
@@ -706,93 +681,66 @@ export default function RiskCalendarPage() {
                   {t("Industry intelligence · not linked to our assets")}
                 </Badge>
               </>
-            ) : (
-              <span className="text-xs text-muted-foreground">
-                {t("Only CVEs in the current scope: confirmed matches and version-to-verify leads.")}
-              </span>
-            )}
+            ) : null}
+            <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
+              {industryMode ? (
+                <>
+                  <span className="inline-flex items-baseline gap-1">
+                    {t("Selected day intel")}
+                    <span className="text-xs font-semibold text-foreground">{intelMetric(data?.totals.intel)}</span>
+                  </span>
+                  <span className="inline-flex items-baseline gap-1">
+                    {t("Added to CISA KEV")}
+                    <span className="text-xs font-semibold text-rose-500">{intelMetric(data?.totals.kev)}</span>
+                  </span>
+                  <span className="inline-flex items-baseline gap-1">
+                    {t("New findings")}
+                    <span className="text-xs font-semibold text-emerald-500">
+                      {findingMetric(data?.totals.findings)}
+                    </span>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex items-baseline gap-1">
+                    {t("Confirmed affected")}
+                    <span className="text-xs font-semibold text-rose-500">
+                      {data ? (data.totals.confirmed ?? 0) : "—"}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-baseline gap-1">
+                    {t("Version to verify")}
+                    <span className="text-xs font-semibold text-amber-500">
+                      {data ? (data.totals.leads ?? 0) : "—"}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-baseline gap-1">
+                    {t("CISA due date passed")}
+                    <span className="text-xs font-semibold text-rose-500">
+                      {kevMetric(data?.cisa_due_passed.count)}
+                    </span>
+                    <span className="text-[10px] text-muted-foreground">
+                      (
+                      {t("confirmed {confirmed} · to verify {lead}", {
+                        confirmed: data?.cisa_due_passed.confirmed_count ?? 0,
+                        lead: data?.cisa_due_passed.lead_count ?? 0,
+                      })}
+                      )
+                    </span>
+                  </span>
+                  <span className="inline-flex items-baseline gap-1">
+                    {t("CISA due within {days} days", { days: data?.due_soon_days ?? 7 })}
+                    <span className="text-xs font-semibold text-amber-500">
+                      {kevMetric(data?.cisa_due_in_7d.count)}
+                    </span>
+                  </span>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-            {industryMode ? (
-              <>
-                <KpiCard
-                  label={t("Selected day intel")}
-                  value={intelMetric(data?.totals.intel)}
-                  sub={t("New disclosures on the selected day")}
-                  icon={RadarIcon}
-                />
-                <KpiCard
-                  label={t("Added to CISA KEV")}
-                  value={intelMetric(data?.totals.kev)}
-                  sub={t("KEV additions on the selected day")}
-                  icon={ShieldAlertIcon}
-                  tone="text-rose-500"
-                />
-                <KpiCard
-                  label={t("Industry window")}
-                  value={industryDays === 0 ? t("All history") : t("Last {days} days", { days: industryDays })}
-                  sub={t("Display preset only, not a risk judgement")}
-                  icon={CalendarDaysIcon}
-                />
-                <KpiCard
-                  label={t("New findings")}
-                  value={findingMetric(data?.totals.findings)}
-                  sub={t("Internal findings on the selected day")}
-                  icon={BugIcon}
-                  tone="text-emerald-500"
-                />
-              </>
-            ) : (
-              <>
-                <KpiCard
-                  label={t("Confirmed affected (selected day)")}
-                  value={data ? (data.totals.confirmed ?? 0) : "—"}
-                  sub={t("Assets entering exposure or hitting a CISA due date that day")}
-                  icon={ServerIcon}
-                  tone="text-rose-500"
-                />
-                <KpiCard
-                  label={t("Version to verify (selected day)")}
-                  value={data ? (data.totals.leads ?? 0) : "—"}
-                  sub={t("Assets with product present, version unrecorded")}
-                  icon={ShieldAlertIcon}
-                  tone="text-amber-500"
-                />
-                <KpiCard
-                  label={t("CISA due date passed")}
-                  value={kevMetric(data?.cisa_due_passed.count)}
-                  sub={
-                    data
-                      ? t("Confirmed {confirmed} · to verify {lead}", {
-                          confirmed: data.cisa_due_passed.confirmed_count ?? 0,
-                          lead: data.cisa_due_passed.lead_count ?? 0,
-                        })
-                      : "—"
-                  }
-                  icon={RadarIcon}
-                  tone="text-rose-500"
-                />
-                <KpiCard
-                  label={t("CISA due within {days} days", { days: data?.due_soon_days ?? 7 })}
-                  value={kevMetric(data?.cisa_due_in_7d.count)}
-                  sub={
-                    data
-                      ? t("Confirmed {confirmed} · to verify {lead}", {
-                          confirmed: data.cisa_due_in_7d.confirmed_count ?? 0,
-                          lead: data.cisa_due_in_7d.lead_count ?? 0,
-                        })
-                      : "—"
-                  }
-                  icon={ShieldAlertIcon}
-                  tone="text-amber-500"
-                />
-              </>
-            )}
-          </div>
-
-          <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:auto-rows-fr xl:grid-cols-4">
-            <Card className="@container/calendar flex min-h-[420px] flex-col p-0 xl:col-span-3">
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_420px]">
+            <Card className="@container/calendar flex min-h-[420px] min-w-0 flex-col overflow-hidden p-0">
               <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
                 <div className="min-w-0">
                   <div className="text-sm font-semibold @min-[1500px]/calendar:text-base">{monthTitle(month)}</div>
@@ -969,7 +917,7 @@ export default function RiskCalendarPage() {
               </div>
             </Card>
 
-            <Card className="@container/overview flex min-h-[420px] flex-col overflow-hidden p-0 xl:col-span-1">
+            <Card className="@container/overview flex min-h-[420px] min-w-0 flex-col overflow-hidden p-0">
               <div className="border-b px-3 py-3 @min-[300px]/overview:px-4">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="rounded-md bg-primary/10 p-1.5 text-primary">
@@ -983,26 +931,32 @@ export default function RiskCalendarPage() {
                     {t("Risk overview")}
                   </Badge>
                 </div>
-                <div className="mt-3 grid grid-cols-3 gap-1.5 @min-[270px]/overview:gap-2">
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
                   {industryMode ? (
                     <>
-                      <DayMetric label={t("Industry events")} value={data?.event_total ?? 0} />
-                      <DayMetric label={t("KEV additions")} value={data?.totals.kev ?? 0} tone="text-rose-500" />
-                      <DayMetric label={t("Window")} value={industryDays === 0 ? t("All") : `${industryDays}d`} />
+                      <span>
+                        {t("Industry events")}{" "}
+                        <span className="font-semibold text-foreground">{data?.event_total ?? 0}</span>
+                      </span>
+                      <span>
+                        {t("KEV additions")}{" "}
+                        <span className="font-semibold text-rose-500">{data?.totals.kev ?? 0}</span>
+                      </span>
                     </>
                   ) : (
                     <>
-                      <DayMetric
-                        label={t("Confirmed affected")}
-                        value={data?.totals.confirmed ?? 0}
-                        tone="text-rose-500"
-                      />
-                      <DayMetric label={t("Version to verify")} value={data?.totals.leads ?? 0} tone="text-amber-500" />
-                      <DayMetric
-                        label={t("Findings")}
-                        value={findingMetric(data?.finding_total)}
-                        tone="text-emerald-500"
-                      />
+                      <span>
+                        {t("Confirmed affected")}{" "}
+                        <span className="font-semibold text-rose-500">{data?.totals.confirmed ?? 0}</span>
+                      </span>
+                      <span>
+                        {t("Version to verify")}{" "}
+                        <span className="font-semibold text-amber-500">{data?.totals.leads ?? 0}</span>
+                      </span>
+                      <span>
+                        {t("Findings")}{" "}
+                        <span className="font-semibold text-emerald-500">{findingMetric(data?.finding_total)}</span>
+                      </span>
                     </>
                   )}
                 </div>
@@ -1176,7 +1130,7 @@ export default function RiskCalendarPage() {
             </Card>
           </div>
         </>
-      )}
+      ) : null}
     </div>
   );
 }
