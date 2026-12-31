@@ -6997,5 +6997,7 @@
   "Frontend/DOM": "Giao diện/DOM",
   "Not recommended because required tools are unavailable: {skills}": "Không đề xuất vì thiếu công cụ cần thiết: {skills}",
   "Recent inputs": "Đầu vào gần đây",
-  "Press ↑ in an empty input to recall": "Nhấn ↑ trong ô nhập trống để gọi lại"
+  "Press ↑ in an empty input to recall": "Nhấn ↑ trong ô nhập trống để gọi lại",
+  "Copy message text": "Sao chép nội dung tin nhắn",
+  "Copy command and output": "Sao chép lệnh và đầu ra"
 }

@@ -6997,5 +6997,7 @@
   "Frontend/DOM": "Ön uç/DOM",
   "Not recommended because required tools are unavailable: {skills}": "Gerekli araçlar kullanılamadığı için önerilmiyor: {skills}",
   "Recent inputs": "Son girişler",
-  "Press ↑ in an empty input to recall": "Boş bir girişte ↑ tuşuna basarak geri çağırın"
+  "Press ↑ in an empty input to recall": "Boş bir girişte ↑ tuşuna basarak geri çağırın",
+  "Copy message text": "Mesaj metnini kopyala",
+  "Copy command and output": "Komutu ve çıktıyı kopyala"
 }

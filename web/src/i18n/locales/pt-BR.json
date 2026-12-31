@@ -6997,5 +6997,7 @@
   "Frontend/DOM": "Front-end/DOM",
   "Not recommended because required tools are unavailable: {skills}": "Não recomendado porque faltam ferramentas necessárias: {skills}",
   "Recent inputs": "Entradas recentes",
-  "Press ↑ in an empty input to recall": "Pressione ↑ em uma entrada vazia para recuperar"
+  "Press ↑ in an empty input to recall": "Pressione ↑ em uma entrada vazia para recuperar",
+  "Copy message text": "Copiar texto da mensagem",
+  "Copy command and output": "Copiar comando e saída"
 }

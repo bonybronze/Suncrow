@@ -6,6 +6,7 @@ import {
   CheckIcon,
   ChevronDown,
   ChevronRight,
+  CopyIcon,
   CrosshairIcon,
   Flag,
   MessageSquare,
@@ -28,7 +29,8 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
 import { formatBytes } from "@/lib/format";
-import type { Activity, InterceptPending } from "@/lib/types";
+import type { Activity, InterceptPending, MessagePart } from "@/lib/types";
+import { copyText } from "@/lib/utils";
 
 // ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
 const workerColors = ["bg-sky-600", "bg-violet-600", "bg-teal-600", "bg-pink-600", "bg-orange-600"];
@@ -149,6 +151,41 @@ function ActivityTime({ ts }: { ts: string }) {
         hour12: false,
       })}
     </time>
+  );
+}
+
+// CopyIconButton is the compact clipboard affordance used across transcript blocks.
+// It copies the raw text (markdown source for answers), flips to a check briefly,
+// and reuses copyText's non-secure-context fallback for plain HTTP deployments.
+function CopyIconButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = React.useState(false);
+  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => {
+    return () => {
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, []);
+  async function copy() {
+    if (!text) return;
+    if (!(await copyText(text))) {
+      toast.error(t("Copy failed; select the text manually to copy"));
+      return;
+    }
+    toast.success(t("Copied"));
+    setCopied(true);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(false), 1500);
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => void copy()}
+      aria-label={label}
+      title={label}
+      className="text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors focus-visible:ring-2 focus-visible:outline-none"
+    >
+      {copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+    </button>
   );
 }
 
@@ -494,9 +531,16 @@ function ToolBlock({
         </p>
       )}
       {open && (
-        <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
-          {detail?.text ?? t("Loading…")}
-        </pre>
+        <div className="mb-1 ml-7">
+          {detail?.text && (
+            <div className="flex items-center justify-end pb-0.5">
+              <CopyIconButton text={detail.text} label={t("Copy command and output")} />
+            </div>
+          )}
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
+            {detail?.text ?? t("Loading…")}
+          </pre>
+        </div>
       )}
     </section>
   );
@@ -563,9 +607,16 @@ function MessageBlock({
         </span>
       </button>
       {open && (
-        <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
-          {detail ?? t("Loading…")}
-        </pre>
+        <div className="mb-1 ml-7">
+          {detail && (
+            <div className="flex items-center justify-end pb-0.5">
+              <CopyIconButton text={detail} label={t("Copy message text")} />
+            </div>
+          )}
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
+            {detail ?? t("Loading…")}
+          </pre>
+        </div>
       )}
     </div>
   );
@@ -594,6 +645,21 @@ function parseUserBody(body: string): { text: string; attachments: MsgAttachment
     }
   }
   return { text: body, attachments: [] };
+}
+
+// userMessageCopyText prefers the resolved visible text the backend stored (mention
+// labels already expanded to "@label"); structured parts are the fallback for rows
+// that only carry parts.
+function userMessageCopyText(text: string, parts?: readonly MessagePart[]): string {
+  if (text) return text;
+  if (!parts?.length) return "";
+  return parts
+    .map((part) => {
+      if (part.type === "text") return part.text ?? "";
+      if (part.type === "mention") return `@${part.label || part.mention_id || ""}`;
+      return "";
+    })
+    .join("");
 }
 
 // UserRow renders a right-aligned chat bubble: either a human turn (the message you
@@ -633,6 +699,7 @@ function UserRow({
   const { text, attachments, targetDerivedHosts } = parseUserBody(full ?? step.summary);
   const messageParts = step.parts?.length ? step.parts : undefined;
   const hasMessage = !!messageParts?.length || !!text;
+  const copyValue = full !== null && hasMessage ? userMessageCopyText(text, messageParts) : "";
   return (
     <div ref={ref} className="mt-3 mb-2 flex min-w-0 justify-end gap-2">
       <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1.5">
@@ -664,7 +731,10 @@ function UserRow({
             <MentionParts parts={messageParts} fallbackText={text} messageUid={step.message_uid} tone="primary" />
           </div>
         )}
-        <ActivityTime ts={step.ts} />
+        <div className="flex items-center gap-1.5">
+          <ActivityTime ts={step.ts} />
+          {copyValue && <CopyIconButton text={copyValue} label={t("Copy message text")} />}
+        </div>
       </div>
       <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10">
         <Icon className="size-3.5 text-primary" />
@@ -707,7 +777,10 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
           <Markdown text={full ?? step.summary} />
         )}
       </div>
-      <ActivityTime ts={step.ts} />
+      <div className="flex items-center gap-1.5">
+        <ActivityTime ts={step.ts} />
+        {full ? <CopyIconButton text={full} label={t("Copy message text")} /> : null}
+      </div>
     </div>
   );
 }
