@@ -6999,5 +6999,7 @@
   "Recent inputs": "Son girişler",
   "Press ↑ in an empty input to recall": "Boş bir girişte ↑ tuşuna basarak geri çağırın",
   "Copy message text": "Mesaj metnini kopyala",
-  "Copy command and output": "Komutu ve çıktıyı kopyala"
+  "Copy command and output": "Komutu ve çıktıyı kopyala",
+  "web-xss-review needs browser tools: enable the browser MCP, bind it to this Agent, and keep browser_navigate and browser_snapshot allowed.": "web-xss-review tarayıcı araçları gerektirir: browser MCP'sini etkinleştirin, bu Ajan'a bağlayın ve browser_navigate ile browser_snapshot araçlarını izinli tutun.",
+  "In sandbox mode the shared browser must also be running: start Suncrow with -shared-browser or SUNCROW_SHARED_BROWSER=true.": "Sandbox modunda paylaşılan tarayıcının da çalışıyor olması gerekir: Suncrow'u -shared-browser veya SUNCROW_SHARED_BROWSER=true ile başlatın."
 }

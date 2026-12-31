@@ -6999,5 +6999,7 @@
   "Recent inputs": "Đầu vào gần đây",
   "Press ↑ in an empty input to recall": "Nhấn ↑ trong ô nhập trống để gọi lại",
   "Copy message text": "Sao chép nội dung tin nhắn",
-  "Copy command and output": "Sao chép lệnh và đầu ra"
+  "Copy command and output": "Sao chép lệnh và đầu ra",
+  "web-xss-review needs browser tools: enable the browser MCP, bind it to this Agent, and keep browser_navigate and browser_snapshot allowed.": "web-xss-review cần công cụ trình duyệt: bật MCP browser, gán nó cho Agent này và giữ browser_navigate cùng browser_snapshot trong danh sách công cụ được phép.",
+  "In sandbox mode the shared browser must also be running: start Suncrow with -shared-browser or SUNCROW_SHARED_BROWSER=true.": "Ở chế độ sandbox, trình duyệt chia sẻ cũng phải đang chạy: khởi động Suncrow với -shared-browser hoặc SUNCROW_SHARED_BROWSER=true."
 }

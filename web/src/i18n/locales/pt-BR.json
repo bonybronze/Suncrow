@@ -6999,5 +6999,7 @@
   "Recent inputs": "Entradas recentes",
   "Press ↑ in an empty input to recall": "Pressione ↑ em uma entrada vazia para recuperar",
   "Copy message text": "Copiar texto da mensagem",
-  "Copy command and output": "Copiar comando e saída"
+  "Copy command and output": "Copiar comando e saída",
+  "web-xss-review needs browser tools: enable the browser MCP, bind it to this Agent, and keep browser_navigate and browser_snapshot allowed.": "web-xss-review precisa de ferramentas de navegador: ative o MCP browser, vincule-o a este Agente e mantenha browser_navigate e browser_snapshot permitidos.",
+  "In sandbox mode the shared browser must also be running: start Suncrow with -shared-browser or SUNCROW_SHARED_BROWSER=true.": "No modo sandbox, o navegador compartilhado também precisa estar em execução: inicie o Suncrow com -shared-browser ou SUNCROW_SHARED_BROWSER=true."
 }

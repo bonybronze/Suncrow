@@ -402,6 +402,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     tools,
   ]);
   const blockedRecommendedSkills = Array.from(new Set(workerSkillPacks.flatMap((pack) => pack.blocked)));
+  const browserSkillBlocked = blockedRecommendedSkills.includes("web-xss-review");
   function toggleAllMcp() {
     if (mcp.length === 0) return;
     void applyVis(allMcpSelected ? [] : mcp.map((m) => m.id), skillVisible, t("Saved"));
@@ -1110,6 +1111,22 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 skills: blockedRecommendedSkills.join(", "),
               })}
             </p>
+          )}
+          {browserSkillBlocked && (
+            <div className="space-y-1 text-[11px] text-muted-foreground">
+              <p>
+                {t(
+                  "web-xss-review needs browser tools: enable the browser MCP, bind it to this Agent, and keep browser_navigate and browser_snapshot allowed.",
+                )}
+              </p>
+              {detail?.sandbox_required && browserStatus?.enabled !== true && (
+                <p>
+                  {t(
+                    "In sandbox mode the shared browser must also be running: start Suncrow with -shared-browser or SUNCROW_SHARED_BROWSER=true.",
+                  )}
+                </p>
+              )}
+            </div>
           )}
         </div>
         <div className="grid gap-2">

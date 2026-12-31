@@ -7026,5 +7026,7 @@
   "Recent inputs": "最近输入",
   "Press ↑ in an empty input to recall": "在空输入框中按 ↑ 可回填历史输入",
   "Copy message text": "复制消息文本",
-  "Copy command and output": "复制命令和输出"
+  "Copy command and output": "复制命令和输出",
+  "web-xss-review needs browser tools: enable the browser MCP, bind it to this Agent, and keep browser_navigate and browser_snapshot allowed.": "web-xss-review 需要浏览器工具：启用 browser MCP，将其绑定到此 Agent，并在允许的工具中保留 browser_navigate 和 browser_snapshot。",
+  "In sandbox mode the shared browser must also be running: start Suncrow with -shared-browser or SUNCROW_SHARED_BROWSER=true.": "沙盒模式下还需启动共享浏览器：使用 -shared-browser 或 SUNCROW_SHARED_BROWSER=true 启动 Suncrow。"
 }

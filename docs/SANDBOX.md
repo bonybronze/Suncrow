@@ -215,6 +215,30 @@ ordinary standalone chats do not gain sandbox execution context (see #805).
 Check the transcript before interpreting **Cannot confirm**: a denied target,
 missing worker dependency or unavailable runner still prevents verification.
 
+### Enabling browser tools for Worker DOM/SPA review
+
+The worker image ships no Chromium or Playwright. `web-xss-review` (the
+Frontend/DOM recommended Skill pack) uses the `browser` MCP instead. In
+`SUNCROW_SANDBOX=required` mode the enablement path is:
+
+1. Start Suncrow with the opt-in shared browser: `-shared-browser` (or
+   `SUNCROW_SHARED_BROWSER=true`). Without it the `browser` MCP is never attached
+   in required mode, and no private stdio `playwright-mcp` process is started as a
+   fallback.
+2. Enable the seeded `browser` MCP server (disabled by default) in the MCP
+   settings.
+3. In the Agent editor, make the `browser` MCP visible to `worker` and keep
+   `browser_navigate` and `browser_snapshot` in its allowed-tools whitelist.
+   The Agent editor keeps `web-xss-review` in the "not recommended" list and
+   explains what is missing until these conditions hold.
+4. Make sure the task's operator-approved scope covers the target: shared-browser
+   navigation goes through the same target gate and egress policy as other
+   worker traffic.
+
+Once these hold, the worker tool list includes `mcp__browser__*` and the
+Frontend/DOM pack recommends `web-xss-review`. Outside required mode the private
+browser MCP can be used instead of the shared browser.
+
 ## Security Hardening Notes
 
 ### Worker cleanup after execution errors
