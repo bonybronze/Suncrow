@@ -640,7 +640,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	}
 	// Domain tools + the basic default tool set (Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash).
 	// When the asset-coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
+	priorityEnabled := tsx.taskPriorityEnabled()
 	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), defaultToolsForTask(ctx, p.workDir, taskID)...)
+	base = tsx.DropPriorityTools(base, priorityEnabled)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), TaskMode: tsx.TaskMode(), AgentKey: "planner"})
 	ctx = WithRunToolSet(ctx, tsx)
 	ctx = WithCoverageEnabled(ctx, coverageEnabled)
@@ -674,12 +676,15 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
 	// Priority candidates are read-only stored snapshots. Injecting them every
 	// round makes the queue the default starting point without starting scans
-	// or triggering a synchronous recompute inside planning.
-	situational += tsx.priorityCandidatesBlock(ctx, 5)
+	// or triggering a synchronous recompute inside planning. Small task scopes
+	// skip the queue entirely and are inspected directly.
+	if priorityEnabled {
+		situational += tsx.priorityCandidatesBlock(ctx, 5)
+	}
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystem(goal, p.workDir, taskDir, as != nil) + frameLessonsBlock(p.lessonsBlock)
+	sysBody := plannerSystem(goal, p.workDir, taskDir, priorityEnabled) + frameLessonsBlock(p.lessonsBlock)
 	if !coverageEnabled {
 		sysBody += coverageOffPlannerNote
 	}

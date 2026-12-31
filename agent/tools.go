@@ -210,6 +210,10 @@ type ToolSet struct {
 	// auto-scope hook (insertAssets) is skipped, and add_task_scope/list_untested_assets
 	// are filtered out of the agent's tool list. The scope field stays regardless.
 	coverageDisabled bool
+	// priorityForce lets an explicit operator-triggered recompute evaluate
+	// task-scoped priority even when the scope is below the queue threshold.
+	// Planner runs never set it: small scopes skip ranking automatically.
+	priorityForce bool
 	// taskMode mirrors tasks.task_mode. Empty = goal semantics. When triage, the
 	// finding-case tools are available and every exploration/write handler fails
 	// closed (defense in depth behind the tool-list filter).
@@ -415,6 +419,14 @@ func (t *ToolSet) refuseInTriage(name string) error {
 // insertAssets' auto-scope hook, which also runs regardless of the switch.
 var coverageOnlyTools = map[string]bool{"list_untested_assets": true, "record_coverage": true}
 
+// priorityOnlyTools are the queue-based prioritisation tools. They are
+// removed when the task scope is too small to benefit from ranking.
+var priorityOnlyTools = map[string]bool{
+	"list_priority_entries":    true,
+	"get_priority_explanation": true,
+	"record_priority_decision": true,
+}
+
 // DropCoverageTools returns tools with the coverage-only ones removed when this
 // task has the feature disabled; otherwise it returns tools unchanged.
 func (t *ToolSet) DropCoverageTools(tools []actool.CoreTool) []actool.CoreTool {
@@ -424,6 +436,22 @@ func (t *ToolSet) DropCoverageTools(tools []actool.CoreTool) []actool.CoreTool {
 	out := tools[:0:0]
 	for _, tool := range tools {
 		if coverageOnlyTools[tool.Name()] {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+
+// DropPriorityTools removes the queue-based priority tools when the task
+// scope is below the prioritisation threshold.
+func (t *ToolSet) DropPriorityTools(tools []actool.CoreTool, priorityEnabled bool) []actool.CoreTool {
+	if priorityEnabled {
+		return tools
+	}
+	out := tools[:0:0]
+	for _, tool := range tools {
+		if priorityOnlyTools[tool.Name()] {
 			continue
 		}
 		out = append(out, tool)

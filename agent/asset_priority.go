@@ -35,6 +35,12 @@ const (
 	priorityHTTPNoInfoCooldown           = 3 * 24 * time.Hour
 	priorityServiceNoInfoCooldown        = 7 * 24 * time.Hour
 	priorityProfileNoInfoCooldown        = 7 * 24 * time.Hour
+
+	// priorityMinimumScopeTargets is the smallest number of distinct targets in
+	// the approved task scope that justifies queue-based prioritisation. Below
+	// it the planner can inspect the whole scope directly, so the candidate
+	// block, decision gate, and priority tools are skipped entirely.
+	priorityMinimumScopeTargets = 5
 )
 
 // AssetPriorityModelVersion is the model identifier written to score rows and
@@ -96,7 +102,7 @@ func RecomputePriorityEntries(
 	if assetStore == nil || taskID <= 0 {
 		return nil, fmt.Errorf("asset store and task context are required")
 	}
-	tool := (&ToolSet{as: assetStore, taskID: taskID, ts: ts, taskTrafficChecker: trafficChecker}).listPriorityEntries()
+	tool := (&ToolSet{as: assetStore, taskID: taskID, ts: ts, taskTrafficChecker: trafficChecker, priorityForce: true}).listPriorityEntries()
 	result, err := tool.Call(ctx, json.RawMessage(`{"limit":20}`), nil)
 	if err != nil {
 		return nil, err
@@ -691,6 +697,23 @@ func (t *ToolSet) listPriorityEntries() actool.CoreTool {
 			limit := clampToolLimit(args.Limit, 10)
 			if limit > 20 {
 				limit = 20
+			}
+			if !t.priorityForce {
+				count, err := t.as.CountTaskPriorityTargets(t.taskID, priorityMinimumScopeTargets)
+				if err != nil {
+					return actool.Errorf("count task priority targets: " + err.Error()), nil
+				}
+				if count < priorityMinimumScopeTargets {
+					return jsonResult(map[string]any{
+						"enabled":                    false,
+						"scope_target_count":         count,
+						"minimum_scope_targets":      priorityMinimumScopeTargets,
+						"reason":                     "当前任务批准范围内的独立目标少于优先级队列启用阈值，直接检查范围内资产即可，无需优先级排序。",
+						"candidates":                 []priorityEntryCandidate{},
+						"blocked_candidates":         []priorityEntryCandidate{},
+						"candidate_count_in_backlog": 0,
+					})
+				}
 			}
 
 			// Walk the entire task-scoped candidate set before ranking. Taking a
@@ -1954,11 +1977,28 @@ func splitPriorityCandidates(candidates []priorityEntryCandidate) (eligible, blo
 	return eligible, blocked
 }
 
+// taskPriorityEnabled reports whether the task's approved scope is large
+// enough for queue-based prioritisation. Small scopes are inspected directly
+// without ranking overhead or forced decision records.
+func (t *ToolSet) taskPriorityEnabled() bool {
+	if t == nil || t.as == nil || t.taskID <= 0 {
+		return false
+	}
+	count, err := t.as.CountTaskPriorityTargets(t.taskID, priorityMinimumScopeTargets)
+	if err != nil {
+		return false
+	}
+	return count >= priorityMinimumScopeTargets
+}
+
 // priorityCandidatesBlock is the read-only Planner context injected at the end
 // of every planning round. It reads stored snapshots and never recomputes or
 // changes task scope.
 func (t *ToolSet) priorityCandidatesBlock(ctx context.Context, limit int) string {
 	if t == nil || t.as == nil || t.taskID <= 0 {
+		return ""
+	}
+	if !t.taskPriorityEnabled() {
 		return ""
 	}
 	if limit <= 0 {

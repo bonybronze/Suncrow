@@ -1262,6 +1262,35 @@ ORDER BY ta.id, c.id`, assetIDs)
 	return out, rows.Err()
 }
 
+// CountTaskPriorityTargets counts distinct external host targets inside the
+// task's currently approved scope, capped at limit. The planner uses it to
+// decide whether a priority queue is worth injecting: ranking a handful of
+// targets adds no value because the planner can inspect them all directly.
+func (s *AssetStore) CountTaskPriorityTargets(taskID int64, limit int) (int, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return 0, fmt.Errorf("task and asset store are required")
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	var count int
+	err := s.db.QueryRow(`WITH `+scopeTargetCTE+`
+SELECT count(*) FROM (
+  SELECT DISTINCT COALESCE(NULLIF(a.domain,''), NULLIF(a.ip,''), NULLIF(a.app_name,''),
+                          NULLIF(a.root_domain,''), 'asset:'||a.id::text)
+  FROM assets a
+  JOIN target ON target.id=a.id
+  WHERE EXISTS (
+    SELECT 1 FROM asset_refs ar WHERE ar.plane='external' AND ar.local_id=a.id
+  )
+  LIMIT $2
+) scoped_targets`, taskID, limit).Scan(&count)
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 // ListAssetPriorityCandidates returns assets in the task's operator-approved
 // scope that are either not yet covered, have an active finding needing review,
 // or carry a stale derived priority score that must be refreshed.

@@ -359,7 +359,7 @@ P0 四项互相独立，可以并行实现。目标是不改评分公式，先�
 - 每轮组装 Planner 上下文时，沿用 `plannerSituational`、`coverageLedgerBlock` 的注入方式，追加只读区块 `priorityCandidatesBlock`。数据来自与 `list_priority_entries` 相同的候选查询，默认取 Top 5（可在 5–8 内按任务预算调整），只读已保存快照，不触发同步重算。
 - 每条候选包含：名次、入口标签与 `score_id`、分数（有反馈时为 `effective_score`）与档位、评分状态、最多 3 条主要原因、关键资料缺口、推荐动作及其成本/风险/停止条件、该入口最近一次决策和动作结果（例如“2 小时前 refresh_service_fingerprint：无新信息，冷却至 12-27”）。
 - 区块附带明确的使用要求：本轮准备选择新的检查目标时先对照候选；选择区块内入口时用对应 `score_id` 调用 `record_priority_decision(selected)`；选择区块外目标时记录 `outside_queue`，并写明它比队列 Top 更值得先查的理由。对同一目标、同一验证链的连续跟进不强制经过候选。
-- 出现条件：任务已有批准 scope 且候选非空。纯汇总、纯报告或没有新目标选择环节的轮次省略该区块。P1 的 v3 上线前，区块如实展示 `insufficient_data` 及首要原因与资料缺口，此时主要起“补资料清单”作用；数值排序要等 v3。
+- 出现条件：任务批准 scope 内至少 5 个去重后的独立目标（按域名/IP 主机统计）且候选非空。少于 5 个目标时，Planner 直接检查范围内资产即可，候选区块、决策门以及 `list_priority_entries` / `get_priority_explanation` / `record_priority_decision` 三个工具都会自动跳过；操作者手动触发的任务优先级刷新不受此阈值限制。纯汇总、纯报告或没有新目标选择环节的轮次省略该区块。P1 的 v3 上线前，区块如实展示 `insufficient_data` 及首要原因与资料缺口，此时主要起“补资料清单”作用；数值排序要等 v3。
 - 注入只提供默认排序和解释，不改变授权与执行门禁。Planner 不选任何候选是合法结果，但会进入 `outside_queue` 审计和采纳率统计。
 - 与覆盖账本的分工：`finding_review` 等覆盖账本已有信号保持原优先级，区块在每条候选上标注来源，避免把“账本还没覆盖”与“分数高”当成同一件事。
 
