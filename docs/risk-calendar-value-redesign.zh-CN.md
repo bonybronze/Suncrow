@@ -1,6 +1,6 @@
 # 风险日历价值重做：从 CVE 情报列表到可处置暴露
 
-> 状态：Review v3 完成；P0-A / P0-B / P0-C、P1 首屏与结果指标、P2 版本证据缺口闭环均已实现并通过离线测试（见下方“实施进度”），待部署后做线上真实验证。  
+> 状态：Review v3 完成；P0-A / P0-B / P0-C、P1 首屏与结果指标、P2 版本证据缺口闭环均已实现、部署并完成线上真实验证（见下方“实施进度”）。  
 > 日期：2026-12-31。  
 > Review 基线：线上 `390d6392`，仓库 `main`。  
 > 范围：`/scan/risk-calendar`、风险匹配、风险复核与自动验证、外网资产指纹证据。  
@@ -23,13 +23,14 @@
   - **日历视图：** 删掉重复的两层 4 卡 KPI，改为一条紧凑指标行；月历为主列、选中日详情为右侧 360–420px 列，选中日指标并入详情卡头部；行业动态保留为日历内独立开关与 30/90/180/全部历史时间窗。
   - **高级处置队列：** 收进第三个页签（AI 复核、规则建议、批量 POC、旧队列原样保留），`?state=...` 深链仍直达队列。
   - **数据：** 产品组新增 `kev_cves` / `max_cvss` / `overdue_kev_cves` / `next_kev_due_at`，线索新增 `disclosed_at`；`db/risk_exposure_pg_test.go`、`db/risk_calendar_scope_pg_test.go` 同步断言。
-- **P1 结果指标与 P2 版本证据闭环（已实现，待线上验证）：**
+- **P1 结果指标与 P2 版本证据闭环（已实现并线上验证，commit `99fda745`）：**
   - **缺口与证据模型：** 迁移 `0187_risk_version_evidence.sql` 为 `asset_collection_gaps` 增加 `subject_key`（同一资产按产品区分多个版本缺口）、`last_attempt_outcome` / `last_attempt_detail`，新增 external v2 缺口模板；新增 `asset_version_evidence` 保存严格版本证据及来源，新增不可变 `risk_version_resolution_events` 记录 CVE × 资产 × 产品的确认 / 排除 / 待核实 / 冲突结果。
   - **真实尝试语义：** `product_version_missing` 由 active `risk_intel_leads` 按资产 × 产品检测，优先级由 KEV 逾期 / KEV / CVSS 决定；自动刷新不增加 `attempt_count`，只有真实进入 HTTP 采集队列才 +1；无 URL、无实时任务、无有效公司授权、队列满、已有采集在途均记为 blocked 原因，不伪造成功。快速完成的 worker 结果不会被迟到的 `queued` 写入覆盖（时间戳守卫）。
   - **只读 HTTP 补版本：** `enrich/version_evidence.go` 只从响应头、`meta generator`、静态资源路径提取严格版本（不根据正文普通文字或模糊 token 猜测）；`POST /api/scan/risk/version-evidence` 校验授权与任务范围后投递只读 HTTP 采集，完成后只重算受影响资产的 active lead CVE，复用 `riskMatcherVersion`、组件解析和三值逻辑。
   - **写回与审计：** 版本证据写回普通 `technologies` 并保留原始来源；`confirmed` 直接建立/更新 match（可按需创建 finding），`not_applicable` 清除 lead，`still_unverified` / `conflict` 保留待核实并显示最近尝试与原因；缺口关闭原因、重算结果与事件均落审计。
   - **工作台与缺口页：** 暴露总览新增 `version_evidence` 结果指标（确认 / 排除 / 待核实 / 冲突 / 关闭缺口数）；线索行显示尝试次数、最近结果，并提供“补充版本 / 重试补版本”，confirmed 行可直接“创建 finding”；资产缺口页执行产品版本缺口时走真实采集路径并显示 blocked 原因；展开的线索列表改为内嵌卡片，避免与产品分组列错位。
   - **测试：** `enrich/version_evidence_test.go` 覆盖严格版本提取边界；`db/risk_version_evidence_pg_test.go` 覆盖按产品拆缺口、刷新不虚增尝试、worker 快速完成竞态、确认/排除关闭与汇总；`db/asset_collection_gaps_pg_test.go` 覆盖刷新不增加尝试数。
+  - **线上验证（2026-12-31）：** 迁移 `0187` 已执行；`/api/asset-gaps/refresh?company_id=1006&plane=external` 生成 27 个 `product_version_missing` 缺口且 `attempt_count` 全为 0；对 AvePoint（公司 1，有效授权）资产 `www.avepoint.com/agentpulse-access` 的 jQuery 发起 `POST /api/scan/risk/version-evidence`，真实只读 HTTP 采集完成后自动重算，缺口 `still_unverified`、`attempt_count=1`、lead 保留且写入 1 条 resolution 事件与结果明细；对无有效授权的 Superhuman 资产请求返回 412 且缺口 `attempt_count` 保持 0。
 
 ## 0. 结论
 
