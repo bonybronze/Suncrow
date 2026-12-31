@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { TablePagination } from "@/components/table-pagination";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -28,6 +29,7 @@ import { cn } from "@/lib/utils";
 
 const LEAD_PAGE_SIZE = 50;
 const GROUP_PAGE_SIZE = 10;
+const GROUP_PAGE_SIZE_OPTIONS = [10, 20, 50];
 
 function versionAttemptLabel(outcome?: string): string {
   switch (outcome) {
@@ -139,6 +141,7 @@ export function RiskExposureWorkbench({
   const [error, setError] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [groupOffset, setGroupOffset] = React.useState(0);
+  const [groupPageSize, setGroupPageSize] = React.useState(GROUP_PAGE_SIZE);
   const [groupLoading, setGroupLoading] = React.useState(false);
   const [coverageOpen, setCoverageOpen] = React.useState(false);
   const [selectedKey, setSelectedKey] = React.useState("");
@@ -162,6 +165,7 @@ export function RiskExposureWorkbench({
     leadRequestSeq.current += 1;
     setSelectedKey("");
     setGroupOffset(0);
+    setGroupPageSize(GROUP_PAGE_SIZE);
     setLeads([]);
     setLeadTotal(0);
     setLeadHasMore(false);
@@ -277,7 +281,7 @@ export function RiskExposureWorkbench({
   }, [companyId, leadHasMore, leadLoading, leads.length, selectedKey]);
 
   const goToGroupOffset = React.useCallback(
-    async (nextOffset: number) => {
+    async (nextOffset: number, limit = groupPageSize) => {
       if (groupLoading || nextOffset < 0) return;
       const seq = ++groupRequestSeq.current;
       leadRequestSeq.current += 1;
@@ -289,7 +293,7 @@ export function RiskExposureWorkbench({
       setGroupLoading(true);
       try {
         const next = await api.riskExposureOverview(companyId, {
-          groupLimit: GROUP_PAGE_SIZE,
+          groupLimit: limit,
           groupOffset: nextOffset,
         });
         if (seq !== groupRequestSeq.current) return;
@@ -305,7 +309,7 @@ export function RiskExposureWorkbench({
         if (seq === groupRequestSeq.current) setGroupLoading(false);
       }
     },
-    [companyId, groupLoading],
+    [companyId, groupLoading, groupPageSize],
   );
 
   const refreshAfterCollection = React.useCallback(
@@ -314,7 +318,7 @@ export function RiskExposureWorkbench({
       try {
         const [overview, page] = await Promise.all([
           api.riskExposureOverview(companyId, {
-            groupLimit: GROUP_PAGE_SIZE,
+            groupLimit: groupPageSize,
             groupOffset,
           }),
           selectedKey === productKey
@@ -339,7 +343,7 @@ export function RiskExposureWorkbench({
         // Collection remains visible through the next explicit refresh.
       }
     },
-    [companyId, groupOffset, selectedKey],
+    [companyId, groupOffset, groupPageSize, selectedKey],
   );
 
   const collectVersion = React.useCallback(
@@ -429,10 +433,9 @@ export function RiskExposureWorkbench({
   const hasExposure = summary.confirmed.rows > 0 || summary.leads.rows > 0;
   const activeGroup = summary.lead_groups.find((group) => group.product_key === selectedKey) ?? null;
   const groupTotal = summary.lead_group_total ?? summary.lead_groups.length;
-  const groupLimit = summary.lead_group_limit || GROUP_PAGE_SIZE;
+  const groupLimit = summary.lead_group_limit || groupPageSize;
   const currentGroupOffset = summary.lead_group_offset ?? 0;
   const groupPage = Math.floor(currentGroupOffset / groupLimit) + 1;
-  const groupPages = Math.max(1, Math.ceil(groupTotal / groupLimit));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -927,36 +930,17 @@ export function RiskExposureWorkbench({
             );
           })}
           {groupTotal > 0 ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/10 px-4 py-2 text-[11px] text-muted-foreground">
-              <span className="tabular-nums">
-                {t("Page {page} of {pages}", { page: groupPage, pages: groupPages })}
-                {" · "}
-                {t("{count} product groups", { count: groupTotal })}
-              </span>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-6 px-2 text-[11px]"
-                  disabled={groupLoading || currentGroupOffset <= 0}
-                  onClick={() => void goToGroupOffset(Math.max(0, currentGroupOffset - groupLimit))}
-                >
-                  {t("Previous")}
-                </Button>
-                <span className="min-w-10 text-center tabular-nums">
-                  {groupPage} / {groupPages}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-6 px-2 text-[11px]"
-                  disabled={groupLoading || !summary.lead_group_has_more}
-                  onClick={() => void goToGroupOffset(currentGroupOffset + groupLimit)}
-                >
-                  {t("Next")}
-                </Button>
-              </div>
-            </div>
+            <TablePagination
+              page={groupPage}
+              pageSize={groupPageSize}
+              total={groupTotal}
+              onPageChange={(page) => void goToGroupOffset((page - 1) * groupPageSize)}
+              onPageSizeChange={(size) => {
+                setGroupPageSize(size);
+                void goToGroupOffset(0, size);
+              }}
+              pageSizeOptions={GROUP_PAGE_SIZE_OPTIONS}
+            />
           ) : null}
         </div>
       </Card>
