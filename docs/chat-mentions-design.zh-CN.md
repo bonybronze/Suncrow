@@ -394,6 +394,23 @@ Content-Type: application/json
 - 服务端返回的 `message_key`（35 个 `mention.error.*`）在 `api-fetch.ts` 的错误解析中由前端 `t()` 翻译；未知 key 回退到 `error.message` 或 HTTP 兜底文案。
 - `npm run test:i18n` 校验 5 套词典完整性与静态 key 覆盖。
 
+### 5.7 输入历史缓存（最近 10 条）
+
+对话页与任务会话的输入框共用同一套输入历史，按会话隔离、只存浏览器本地，不上传服务端。
+
+| 输入位置 | scope | 说明 |
+| --- | --- | --- |
+| 对话页 · 新建对话草稿 | `chat:draft` | 首条消息发送成功后会额外写入新会话的 scope |
+| 对话页 · 已有会话 | `chat:{conversation_id}` | 打开同一会话可继续复用 |
+| 任务详情 · 主 Agent 会话 | `task:{task_id}:main` | 按任务隔离 |
+| 任务详情 · Worker 会话 | `task:{task_id}:worker:{intent_id}` | 每个 Worker 会话各自一份 |
+| 侧问面板（`/btw`） | 上述 scope 加 `:side` 后缀 | 与主输入框分开，不互相混入 |
+
+- 存储：仅保存已成功发起发送的 `MentionDraft`（含 `@` 引用的展示元数据），`localStorage` key 为 `suncrow.input-history.v1:{scope}`；上限 10 条，去重后同一条输入再次发送会移动到最新位置；空白输入不记录。读写异常（隐私模式、存储满、脏数据）静默降级为空列表，不影响发送。
+- 交互：输入框为空时按 `↑` 回填最近一条，继续 `↑` 向前翻；浏览中按 `↓` 向后翻并在末尾恢复空草稿，`Esc` 退出回填；一旦手动编辑即退出历史浏览，不劫持多行光标移动。`@` 候选列表打开时 `↑/↓` 仍优先用于候选导航。
+- 可见入口：有历史记录后输入框旁显示历史按钮（时钟图标），下拉按最新在前展示最近 10 条，支持一键回填与「清空历史」；回填后焦点回到输入框、光标落在末尾。
+- 文件：`web/src/lib/input-history.ts`（纯函数与同标签页订阅）、`web/src/hooks/use-input-history.ts`、`web/src/components/input-history-button.tsx`、`web/src/components/mention-composer.tsx`（键盘回填）；`chat/page.tsx`、`sessions-tab.tsx`、`side-question-workspace.tsx` 接入 scope 与发送记录。
+
 ## 6. 历史兼容
 
 ### 6.1 旧消息迁移
@@ -440,6 +457,7 @@ go test ./server -count=1                                          通过（184.
 
 ```text
 npm run test:chat-mentions   20/20 通过
+npm run test:input-history   9/9 通过
 npm run test:reducers        142/142 通过
 npm run test:i18n            11/11 通过（每语言 5809 entries）
 npm run test:themes          8/8 通过 + preset 校验通过

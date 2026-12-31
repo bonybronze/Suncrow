@@ -6995,5 +6995,7 @@
   "Recommended Skill packs": "Gói Skill đề xuất",
   "Web/API verification": "Xác minh Web/API",
   "Frontend/DOM": "Giao diện/DOM",
-  "Not recommended because required tools are unavailable: {skills}": "Không đề xuất vì thiếu công cụ cần thiết: {skills}"
+  "Not recommended because required tools are unavailable: {skills}": "Không đề xuất vì thiếu công cụ cần thiết: {skills}",
+  "Recent inputs": "Đầu vào gần đây",
+  "Press ↑ in an empty input to recall": "Nhấn ↑ trong ô nhập trống để gọi lại"
 }

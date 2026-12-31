@@ -6995,5 +6995,7 @@
   "Recommended Skill packs": "Packs de compétences recommandés",
   "Web/API verification": "Vérification Web/API",
   "Frontend/DOM": "Frontend/DOM",
-  "Not recommended because required tools are unavailable: {skills}": "Non recommandé faute d’outils requis : {skills}"
+  "Not recommended because required tools are unavailable: {skills}": "Non recommandé faute d’outils requis : {skills}",
+  "Recent inputs": "Saisies récentes",
+  "Press ↑ in an empty input to recall": "Appuyez sur ↑ dans un champ vide pour rappeler une saisie"
 }

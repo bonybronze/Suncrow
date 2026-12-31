@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ArrowDownIcon, ArrowUpIcon, MessageCircleQuestionIcon, SquareIcon, Trash2Icon, XIcon } from "lucide-react";
 
+import { InputHistoryButton } from "@/components/input-history-button";
 import { Markdown } from "@/components/markdown";
 import { MentionComposer } from "@/components/mention-composer";
 import { MentionParts } from "@/components/mention-status-provider";
@@ -25,6 +26,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useInputHistory } from "@/hooks/use-input-history";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { SideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
@@ -57,12 +59,15 @@ function SidePanel({
   side,
   label,
   composerLayout,
+  historyScope,
 }: {
   side: SideQuestions;
   label: string;
   composerLayout: ComposerLayout;
+  historyScope?: string;
 }) {
   const inlineComposer = composerLayout === "inline";
+  const history = useInputHistory(historyScope);
   const [confirm, setConfirm] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const viewport = useRef<HTMLDivElement>(null);
@@ -70,6 +75,11 @@ function SidePanel({
   const tail = side.items.at(-1);
   const visibleLength = mentionDraftVisibleLength(side.draft);
   const overLimit = visibleLength > MAX_SIDE_QUESTION_CHARS;
+  function submit() {
+    if (overLimit || side.busy || side.running || !side.snapshot?.available) return;
+    history.remember(side.draft);
+    void side.ask(side.draft);
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: New cumulative text scrolls only readers who remain at the bottom.
   useEffect(() => {
     if (pinned.current && viewport.current) {
@@ -210,9 +220,10 @@ function SidePanel({
             <AlertDescription>{side.error || side.snapshot?.reason}</AlertDescription>
           </Alert>
         )}
-        <InputGroup className={inlineComposer ? "min-h-10" : "min-h-9"}>
+        <InputGroup className={inlineComposer ? "min-h-10" : "min-h-9"} data-composer-root>
           <MentionComposer
             inputGroup
+            historyScope={historyScope}
             value={side.draft}
             onChange={side.setDraft}
             aria-label={t("Side question")}
@@ -224,8 +235,7 @@ function SidePanel({
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                if (overLimit || side.busy || side.running || !side.snapshot?.available) return;
-                void side.ask(side.draft);
+                submit();
               }
             }}
           />
@@ -238,6 +248,13 @@ function SidePanel({
                 {visibleLength}/{MAX_SIDE_QUESTION_CHARS}
               </span>
             )}
+            <InputHistoryButton
+              entries={history.entries}
+              onPick={side.setDraft}
+              onClear={history.clear}
+              disabled={side.busy}
+              size="icon-xs"
+            />
             {side.running ? (
               <InputGroupButton
                 className="ml-auto"
@@ -253,7 +270,7 @@ function SidePanel({
                 className="ml-auto"
                 variant="default"
                 size="icon-xs"
-                onClick={() => void side.ask(side.draft)}
+                onClick={submit}
                 disabled={side.busy || !mentionDraftHasContent(side.draft) || !side.snapshot?.available || overLimit}
                 aria-label={t("Send side question")}
               >
@@ -293,11 +310,13 @@ export function SideQuestionWorkspace({
   label,
   children,
   composerLayout = "stacked",
+  historyScope,
 }: {
   side: SideQuestions;
   label: string;
   children: ReactNode;
   composerLayout?: ComposerLayout;
+  historyScope?: string;
 }) {
   const mobile = useIsMobile();
   return (
@@ -310,7 +329,7 @@ export function SideQuestionWorkspace({
           <>
             <ResizableHandle withHandle />
             <ResizablePanel id="side-question" defaultSize="38%" minSize="280px" maxSize="65%">
-              <SidePanel side={side} label={label} composerLayout={composerLayout} />
+              <SidePanel side={side} label={label} composerLayout={composerLayout} historyScope={historyScope} />
             </ResizablePanel>
           </>
         )}
@@ -321,7 +340,7 @@ export function SideQuestionWorkspace({
             <DrawerTitle>{t("Side question")}</DrawerTitle>
             <DrawerDescription>{t("Standalone Q&A for {label}", { label })}</DrawerDescription>
           </DrawerHeader>
-          <SidePanel side={side} label={label} composerLayout={composerLayout} />
+          <SidePanel side={side} label={label} composerLayout={composerLayout} historyScope={historyScope} />
         </DrawerContent>
       </Drawer>
     </>

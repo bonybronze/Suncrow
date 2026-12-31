@@ -36,7 +36,8 @@
     "test:asset-fingerprints": "node --test src/lib/asset-fingerprints.test.mjs",
     "test:access-attribution": "node --test src/lib/access-attribution.test.mjs",
     "test:http-href": "node --test src/lib/http-href.test.mjs",
-    "test:markdown": "node --import ./scripts/register-alias.mjs --test src/components/markdown.test.mjs"
+    "test:markdown": "node --import ./scripts/register-alias.mjs --test src/components/markdown.test.mjs",
+    "test:input-history": "node --import ./scripts/register-alias.mjs --test src/lib/input-history.test.mjs"
   },
   "lint-staged": {
     "*.{js,ts,jsx,tsx}": ["biome check --write --no-errors-on-unmatched"]

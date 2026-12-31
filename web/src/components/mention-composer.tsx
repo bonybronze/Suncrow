@@ -46,15 +46,18 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useInputHistory } from "@/hooks/use-input-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import {
   displayLabel,
   draftDisplayFromPreview,
+  emptyMentionDraft,
   findMentionTrigger,
   MAX_MENTION_QUERY_CODE_POINTS,
   MAX_UNIQUE_MENTIONS,
   type MentionTrigger,
+  mentionDraftHasContent,
   mentionEntryForSource,
   mentionQueryTooLong,
   newMentionId,
@@ -359,6 +362,7 @@ function badgeLabel(code: string): string {
 export type MentionComposerProps = {
   value: MentionDraft;
   onChange: (draft: MentionDraft) => void;
+  historyScope?: string;
   placeholder?: string;
   disabled?: boolean;
   inputGroup?: boolean;
@@ -374,6 +378,7 @@ export type MentionComposerProps = {
 function ComposerEditor({
   value,
   onChange,
+  historyScope,
   placeholder,
   disabled,
   inputGroup,
@@ -387,6 +392,7 @@ function ComposerEditor({
 }: {
   value: MentionDraft;
   onChange: (draft: MentionDraft) => void;
+  historyScope?: string;
   placeholder: string;
   disabled: boolean;
   inputGroup: boolean;
@@ -399,6 +405,8 @@ function ComposerEditor({
   autoFocus?: boolean;
 }) {
   const [editor] = useLexicalComposerContext();
+  const { entries: historyEntries } = useInputHistory(historyScope);
+  const historyBrowseRef = React.useRef<string | null>(null);
   const anchorRef = React.useRef<HTMLDivElement>(null);
   const composingRef = React.useRef(false);
   const latestDraftRef = React.useRef(normalizeMentionDraft(value));
@@ -454,6 +462,7 @@ function ComposerEditor({
       const serialized = serializeMentionDraft(draft);
       if (serialized !== lastSerializedRef.current && !composingRef.current && !editor.isComposing()) {
         lastSerializedRef.current = serialized;
+        if (historyBrowseRef.current && historyBrowseRef.current !== serialized) historyBrowseRef.current = null;
         onChange(draft);
       }
       const context = disabled ? null : $readTriggerContext();
@@ -512,8 +521,12 @@ function ComposerEditor({
     latestDraftRef.current = normalized;
     if (serialized === lastSerializedRef.current) return;
     lastSerializedRef.current = serialized;
+    if (historyBrowseRef.current && historyBrowseRef.current !== serialized) historyBrowseRef.current = null;
     editor.update(() => {
       $setEditorContentFromDraft(normalized);
+      // External replacements (history recall, cleared after send, restored after a
+      // failed send) put the caret at the end so the user can keep typing.
+      $getRoot().selectEnd();
     });
   }, [editor, value]);
 
@@ -733,6 +746,20 @@ function ComposerEditor({
     [editor],
   );
 
+  const applyHistoryDraft = React.useCallback(
+    (draft: MentionDraft | null) => {
+      if (!draft) {
+        historyBrowseRef.current = null;
+        onChange(emptyMentionDraft());
+        return;
+      }
+      const normalized = normalizeMentionDraft(draft);
+      historyBrowseRef.current = serializeMentionDraft(normalized);
+      onChange(normalized);
+    },
+    [onChange],
+  );
+
   const handleKeyDownCapture = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -769,10 +796,45 @@ function ComposerEditor({
           if (!loading) setDismissedKey(activeTrigger.key);
         }
       }
+      // Recent-input recall: ArrowUp on an empty draft loads the newest remembered input,
+      // then walks older ones; ArrowDown walks forward and finally restores the empty
+      // draft. Editing a recalled draft leaves recall mode, so normal caret movement is
+      // never hijacked.
+      if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        const browsed = historyBrowseRef.current;
+        if (browsed && (event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "Escape")) {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            applyHistoryDraft(null);
+            return;
+          }
+          const index = historyEntries.findIndex((entry) => serializeMentionDraft(entry) === browsed);
+          if (index >= 0) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.key === "ArrowUp") {
+              if (index > 0) applyHistoryDraft(historyEntries[index - 1]);
+            } else if (index < historyEntries.length - 1) {
+              applyHistoryDraft(historyEntries[index + 1]);
+            } else {
+              applyHistoryDraft(null);
+            }
+            return;
+          }
+          historyBrowseRef.current = null;
+        }
+        if (event.key === "ArrowUp" && historyEntries.length > 0 && !mentionDraftHasContent(latestDraftRef.current)) {
+          event.preventDefault();
+          event.stopPropagation();
+          applyHistoryDraft(historyEntries[historyEntries.length - 1]);
+          return;
+        }
+      }
       onKeyDown?.(event);
       if (event.defaultPrevented) event.stopPropagation();
     },
-    [activeIndex, activeTrigger, choose, items, loading, onKeyDown, open],
+    [activeIndex, activeTrigger, applyHistoryDraft, choose, historyEntries, items, loading, onKeyDown, open],
   );
 
   const activeOptionId = open && items.length ? `${listId}-${Math.min(activeIndex, items.length - 1)}` : undefined;
@@ -1169,6 +1231,7 @@ export function MentionComposer(props: MentionComposerProps) {
       <ComposerEditor
         value={props.value}
         onChange={props.onChange}
+        historyScope={props.historyScope}
         placeholder={placeholder}
         disabled={props.disabled ?? false}
         inputGroup={props.inputGroup ?? false}

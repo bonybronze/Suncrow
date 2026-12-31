@@ -7022,5 +7022,7 @@
   "Recommended Skill packs": "推荐 Skill 组合",
   "Web/API verification": "Web/API 验证",
   "Frontend/DOM": "前端/DOM",
-  "Not recommended because required tools are unavailable: {skills}": "因缺少所需工具，未推荐：{skills}"
+  "Not recommended because required tools are unavailable: {skills}": "因缺少所需工具，未推荐：{skills}",
+  "Recent inputs": "最近输入",
+  "Press ↑ in an empty input to recall": "在空输入框中按 ↑ 可回填历史输入"
 }

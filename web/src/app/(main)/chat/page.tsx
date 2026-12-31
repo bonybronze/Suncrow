@@ -24,6 +24,7 @@ import {
 import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
+import { InputHistoryButton } from "@/components/input-history-button";
 import { MentionComposer } from "@/components/mention-composer";
 import { PageHeader } from "@/components/page-header";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
@@ -54,6 +55,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { rememberInputHistoryNow, useInputHistory } from "@/hooks/use-input-history";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
@@ -145,6 +147,7 @@ function Composer({
   value,
   onChange,
   onSend,
+  historyScope,
   disabled,
   placeholder,
   leftSlot,
@@ -161,6 +164,7 @@ function Composer({
   value: MentionDraft;
   onChange: (v: MentionDraft) => void;
   onSend: () => void;
+  historyScope?: string;
   disabled: boolean;
   placeholder: string;
   leftSlot?: React.ReactNode;
@@ -176,6 +180,7 @@ function Composer({
   invalidMentionIds?: string[];
 }) {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const history = useInputHistory(historyScope);
   const atts = attachments ?? [];
   // The send key binding comes from system settings (localStorage); Enter sends by default.
   const sendMode = useChatSendMode();
@@ -186,7 +191,7 @@ function Composer({
   }
   const btwCommand = mentionDraftBtwCommand(value);
   return (
-    <div className="border-t p-3">
+    <div className="border-t p-3" data-composer-root>
       {atts.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {atts.map((a) => (
@@ -244,10 +249,18 @@ function Composer({
           className="max-h-40 min-h-10 min-w-0 flex-1"
           placeholder={placeholder}
           value={value}
+          historyScope={historyScope}
           disabled={disabled && !(running && allowBtw)}
           onChange={onChange}
           invalidMentionIds={invalidMentionIds}
           onKeyDown={onKeyDown}
+        />
+        <InputHistoryButton
+          entries={history.entries}
+          onPick={onChange}
+          onClear={history.clear}
+          disabled={disabled && !running}
+          size="icon"
         />
         {running && allowBtw && btwCommand !== null && (
           <Button size="icon" onClick={onSend} aria-label={t("Send side question")} title={t("Send side question")}>
@@ -392,6 +405,7 @@ function DraftChat({
   const [invalidMentionIds, setInvalidMentionIds] = React.useState<string[]>([]);
   const sending = state.requests.send.pending;
   const uploading = state.requests.upload.pending;
+  const draftHistory = useInputHistory("chat:draft");
   const prevDefaultAgentKey = React.useRef<string | null>(defaultAgentKey);
 
   // Default to the active agent filter (falling back to Auto) on load and
@@ -406,11 +420,15 @@ function DraftChat({
 
   async function send() {
     if (!mentionDraftHasContent(draft) || !agentKey || sending) return;
+    draftHistory.remember(draft);
     dispatch({ type: "request/started", key: "send" });
     try {
       const c = await api.createConversation(agentKey, "", llmProfileId, draftId);
       const payload = buildMentionPayload(draft, clientMessageId);
       await api.sendConversationMessage(c.id, payload);
+      // The first message of a new conversation lives in the conversation's own
+      // history too, so switching from the draft view to the conversation keeps it.
+      rememberInputHistoryNow(`chat:${c.id}`, draft);
       setInvalidMentionIds([]);
       onStarted(c);
     } catch (e) {
@@ -478,6 +496,7 @@ function DraftChat({
 
       <Composer
         value={draft}
+        historyScope="chat:draft"
         onChange={(value) => {
           setInvalidMentionIds([]);
           dispatch({ type: "draftChanged", draft: value });
@@ -536,6 +555,8 @@ function ChatView({
   const agent = agents.find((a) => a.key === conv.agent_key);
   const currentProfileId = conv.llm_profile_id ?? null;
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
+  const historyScope = `chat:${conv.id}`;
+  const composerHistory = useInputHistory(historyScope);
 
   async function changeProfile(id: number | null) {
     try {
@@ -767,6 +788,7 @@ function ChatView({
     )
       return;
     if ((!mentionDraftHasContent(snapshot.draft) && atts.length === 0) || sending || running) return;
+    composerHistory.remember(snapshot.draft);
     scrollToLatest();
     dispatch({ type: "messageSendStarted" });
     try {
@@ -810,7 +832,12 @@ function ChatView({
   }
 
   return (
-    <SideQuestionWorkspace side={side} label={agent?.name ?? conv.agent_key} composerLayout="inline">
+    <SideQuestionWorkspace
+      side={side}
+      label={agent?.name ?? conv.agent_key}
+      composerLayout="inline"
+      historyScope={`${historyScope}:side`}
+    >
       {/* header: which agent + live + token meta */}
       <div className="flex min-w-0 flex-wrap items-center gap-2 border-b px-4 py-2.5">
         <Bot className="text-muted-foreground size-4 shrink-0" />
@@ -888,6 +915,7 @@ function ChatView({
 
       <Composer
         value={draft}
+        historyScope={historyScope}
         onChange={(value) => {
           setInvalidMentionIds([]);
           dispatch({ type: "composerChanged", patch: { draft: value } });

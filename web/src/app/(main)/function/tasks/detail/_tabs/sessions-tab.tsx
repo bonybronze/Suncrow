@@ -29,6 +29,7 @@ import {
 import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
+import { InputHistoryButton } from "@/components/input-history-button";
 import { MentionComposer } from "@/components/mention-composer";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
@@ -50,6 +51,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { useInputHistory } from "@/hooks/use-input-history";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api, openSSE } from "@/lib/api";
@@ -1147,6 +1149,14 @@ export function SessionsTab({
         : null,
   );
   const isMain = active.role === "mainagent";
+  // Recent-input history, isolated per task session: the main agent, each worker
+  // session and the side-question panel each remember their own last 10 inputs.
+  const composerHistoryScope = isMain
+    ? `task:${taskId}:main`
+    : active.role === "worker" && active.intent_id != null
+      ? `task:${taskId}:worker:${active.intent_id}`
+      : null;
+  const composerHistory = useInputHistory(composerHistoryScope);
   const isPlanner = active.role === "planner";
   const isSystem = active.role === "system";
   const activeKey = keyForSession(active);
@@ -1395,6 +1405,7 @@ export function SessionsTab({
     )
       return;
     if ((!mentionDraftHasContent(snapshot.draft) && atts.length === 0) || sending || mainBusy) return;
+    composerHistory.remember(snapshot.draft);
     scrollToLatest();
     // No optimistic echo: the backend persists+broadcasts the human turn before it
     // returns, so it streams back over SSE (worker="mainagent") with its real DB
@@ -1450,6 +1461,7 @@ export function SessionsTab({
       toast.error(t("Messages cannot exceed {count} characters", { count: MAX_WORKER_MESSAGE_CHARS }));
       return;
     }
+    composerHistory.remember(snapshot.draft);
     const clientMessageId = snapshot.clientMessageId || newClientMessageId("worker");
     scrollToLatest();
     dispatch({ type: "workerMessageSendStarted", clientMessageId });
@@ -1661,6 +1673,7 @@ export function SessionsTab({
         {/* Right: transcript */}
         <SideQuestionWorkspace
           side={side}
+          historyScope={composerHistoryScope ? `${composerHistoryScope}:side` : undefined}
           label={
             active.role === "worker"
               ? `${t("Worker #{id}", { id: active.intent_id ?? "" })} · ${activeDisplayTitle}`
@@ -1901,9 +1914,10 @@ export function SessionsTab({
                   className="hidden"
                   onChange={(e) => void pickFiles(e.target.files)}
                 />
-                <InputGroup className="min-h-9 has-disabled:opacity-100">
+                <InputGroup className="min-h-9 has-disabled:opacity-100" data-composer-root>
                   <MentionComposer
                     inputGroup
+                    historyScope={composerHistoryScope ?? undefined}
                     aria-label={t("Message the main agent")}
                     placeholder={
                       mainBusy
@@ -1936,6 +1950,16 @@ export function SessionsTab({
                     >
                       {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
                     </InputGroupButton>
+                    <InputHistoryButton
+                      entries={composerHistory.entries}
+                      onPick={(next) => {
+                        setInvalidMainMentionIds([]);
+                        dispatch({ type: "draftChanged", draft: next });
+                      }}
+                      onClear={composerHistory.clear}
+                      disabled={sending}
+                      size="icon-xs"
+                    />
                     {mainBusy && mentionDraftBtwCommand(draft) !== null && (
                       <InputGroupButton size="icon-xs" onClick={send} aria-label={t("Send side question")}>
                         <ArrowUpIcon />
@@ -1972,10 +1996,11 @@ export function SessionsTab({
             ) : active.role === "worker" &&
               !active.inherited &&
               (active.status === "running" || active.status === "paused") ? (
-              <div className="border-t p-3">
+              <div className="border-t p-3" data-composer-root>
                 <InputGroup className="min-h-9 has-disabled:opacity-100">
                   <MentionComposer
                     inputGroup
+                    historyScope={composerHistoryScope ?? undefined}
                     aria-label={t("Message Worker #{id}", { id: active.intent_id ?? "" })}
                     placeholder={t("Message Worker #{id}; @ to reference records and adjust execution direction…", {
                       id: active.intent_id ?? "",
@@ -2004,6 +2029,16 @@ export function SessionsTab({
                     >
                       {mentionDraftVisibleLength(workerDraft)}/{MAX_WORKER_MESSAGE_CHARS}
                     </span>
+                    <InputHistoryButton
+                      entries={composerHistory.entries}
+                      onPick={(next) => {
+                        setInvalidWorkerMentionIds([]);
+                        dispatch({ type: "workerDraftChanged", draft: next });
+                      }}
+                      onClear={composerHistory.clear}
+                      disabled={workerMessageSending}
+                      size="icon-xs"
+                    />
                     {active.status === "running" && mentionDraftBtwCommand(workerDraft) !== null && (
                       <InputGroupButton size="icon-xs" onClick={sendWorkerChat} aria-label={t("Send side question")}>
                         <ArrowUpIcon />
