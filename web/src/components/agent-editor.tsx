@@ -26,6 +26,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { intlLocale, t } from "@/i18n";
+import { buildWorkerSkillPacks, hasUsableBrowserToolSurface, isPlaywrightBrowserMCP } from "@/lib/agent-skill-packs";
 import { isToolSelectableForAll, TRAFFIC_TOOL_KEYS } from "@/lib/agent-tool-select";
 import { api } from "@/lib/api";
 import type {
@@ -36,6 +37,7 @@ import type {
   PromptVar,
   PromptVersion,
   Settings,
+  SharedBrowserStatus,
   SkillItem,
   Tool,
 } from "@/lib/types";
@@ -89,6 +91,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const [ttTurns, setTtTurns] = React.useState("0");
   const [ttTurnsDefault, setTtTurnsDefault] = React.useState(5);
   const [settings, setSettings] = React.useState<Settings | null>(null);
+  const [browserStatus, setBrowserStatus] = React.useState<SharedBrowserStatus | null>(null);
 
   React.useEffect(() => {
     api
@@ -108,6 +111,24 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       .then(setSettings)
       .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
   }, []);
+  React.useEffect(() => {
+    if (agentKey !== "worker") {
+      setBrowserStatus(null);
+      return;
+    }
+    let active = true;
+    api
+      .browserStatus()
+      .then((status) => {
+        if (active) setBrowserStatus(status);
+      })
+      .catch(() => {
+        if (active) setBrowserStatus(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [agentKey]);
   // global gates: traffic tools need traffic capture, web search needs the master switch.
   const captureOn = !!settings?.traffic_capture;
   const webSearchGlobalOn = !!settings?.web_search_enabled;
@@ -347,6 +368,40 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const allSkillsSelected = skills.length > 0 && skills.every((s) => skillVisible.includes(s.name));
   const eligibleTools = tools.filter((tool) => isToolSelectableForAll(tool, captureOn));
   const allToolsSelected = eligibleTools.length > 0 && eligibleTools.every((x) => x.agents.includes(agentKey));
+  const workerSkillPacks = React.useMemo(() => {
+    const browserServer = mcp.find(
+      (server) =>
+        mcpVisible.includes(server.id) &&
+        isPlaywrightBrowserMCP({
+          name: server.name,
+          transport: server.transport,
+          command: server.command,
+          args: server.args,
+          enabled: server.enabled,
+          tools: server.tools,
+        }) &&
+        hasUsableBrowserToolSurface(server.tools, mcpToolWhitelists[server.id]),
+    );
+    const browserAvailable = !!browserServer && (!detail?.sandbox_required || browserStatus?.enabled === true);
+    return buildWorkerSkillPacks({
+      agentKey,
+      skillNames: skills.map((skill) => skill.name),
+      boundToolKeys: tools.filter((tool) => tool.enabled && tool.agents.includes(agentKey)).map((tool) => tool.key),
+      codeFixedToolNames: (detail?.code_fixed_tools ?? []).map((tool) => tool.name),
+      browserAvailable,
+    });
+  }, [
+    agentKey,
+    browserStatus?.enabled,
+    detail?.code_fixed_tools,
+    detail?.sandbox_required,
+    mcp,
+    mcpToolWhitelists,
+    mcpVisible,
+    skills,
+    tools,
+  ]);
+  const blockedRecommendedSkills = Array.from(new Set(workerSkillPacks.flatMap((pack) => pack.blocked)));
   function toggleAllMcp() {
     if (mcp.length === 0) return;
     void applyVis(allMcpSelected ? [] : mcp.map((m) => m.id), skillVisible, t("Saved"));
@@ -354,6 +409,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   function toggleAllSkills() {
     if (skills.length === 0) return;
     void applyVis(mcpVisible, allSkillsSelected ? [] : skills.map((s) => s.name), t("Saved"));
+  }
+  function applySkillPack(skillNames: string[]) {
+    if (skillNames.length === 0) return;
+    void applyVis(mcpVisible, Array.from(new Set([...skillVisible, ...skillNames])), t("Saved"));
   }
   // persistToolBindings saves only the tools that changed. Each tool keeps its
   // full agents list so other agents' bindings are never touched.
@@ -1020,12 +1079,37 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
       {/* Skill visibility */}
       <TabsContent value="skill" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <p className="text-muted-foreground text-xs">{t("Check the Skills visible to this Agent.")}</p>
-          {skills.length > 0 && (
-            <Button size="xs" variant="outline" onClick={toggleAllSkills} disabled={visSaving}>
-              {allSkillsSelected ? t("Clear selection") : t("Select all")}
-            </Button>
+        <div className="mb-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-muted-foreground text-xs">{t("Check the Skills visible to this Agent.")}</p>
+            {skills.length > 0 && (
+              <Button size="xs" variant="outline" onClick={toggleAllSkills} disabled={visSaving}>
+                {allSkillsSelected ? t("Clear selection") : t("Select all")}
+              </Button>
+            )}
+          </div>
+          {workerSkillPacks.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-muted-foreground text-xs">{t("Recommended Skill packs")}</span>
+              {workerSkillPacks.map((pack) => (
+                <Button
+                  key={pack.id}
+                  size="xs"
+                  variant="outline"
+                  disabled={visSaving || pack.skills.length === 0}
+                  onClick={() => applySkillPack(pack.skills)}
+                >
+                  {pack.id === "web-api" ? t("Web/API verification") : t("Frontend/DOM")} ({pack.skills.length})
+                </Button>
+              ))}
+            </div>
+          )}
+          {blockedRecommendedSkills.length > 0 && (
+            <p className="text-[11px] text-muted-foreground">
+              {t("Not recommended because required tools are unavailable: {skills}", {
+                skills: blockedRecommendedSkills.join(", "),
+              })}
+            </p>
           )}
         </div>
         <div className="grid gap-2">

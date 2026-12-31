@@ -6991,5 +6991,9 @@
   "Workgroup": "Çalışma grubu",
   "Join state": "Katılım durumu",
   "No archived assets": "Arşivlenmiş varlık yok",
-  "Archived assets appear here after you archive them.": "Arşivlenen varlıklar, arşivlendikten sonra burada görünür."
+  "Archived assets appear here after you archive them.": "Arşivlenen varlıklar, arşivlendikten sonra burada görünür.",
+  "Recommended Skill packs": "Önerilen Skill paketleri",
+  "Web/API verification": "Web/API doğrulaması",
+  "Frontend/DOM": "Ön uç/DOM",
+  "Not recommended because required tools are unavailable: {skills}": "Gerekli araçlar kullanılamadığı için önerilmiyor: {skills}"
 }

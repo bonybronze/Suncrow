@@ -103,3 +103,23 @@ func TestAgentPromptsPinOutputLanguage(t *testing.T) {
 		}
 	}
 }
+
+func TestPlannerScanProfileRoutingIsCodeOwned(t *testing.T) {
+	t.Cleanup(func() { SetPromptOverride(nil) })
+	SetPromptOverride(func(string) (string, bool) { return "PLANNER {{.Goal}}", true })
+
+	got := plannerSystem("goal", "/data", "/work")
+	for _, want := range []string{
+		"[Code-owned scan profile routing]",
+		"first call list_scan_profiles",
+		"web-deep",
+		"web-api",
+		"port-nse",
+		"falls back to web-baseline",
+		"pass its canonical id in scan_candidate_ids",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("planner prompt missing %q", want)
+		}
+	}
+}

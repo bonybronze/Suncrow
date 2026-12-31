@@ -6991,5 +6991,9 @@
   "Workgroup": "Nhóm làm việc",
   "Join state": "Trạng thái tham gia",
   "No archived assets": "Không có tài sản nào đã lưu trữ",
-  "Archived assets appear here after you archive them.": "Tài sản đã lưu trữ sẽ xuất hiện ở đây sau khi bạn lưu trữ chúng."
+  "Archived assets appear here after you archive them.": "Tài sản đã lưu trữ sẽ xuất hiện ở đây sau khi bạn lưu trữ chúng.",
+  "Recommended Skill packs": "Gói Skill đề xuất",
+  "Web/API verification": "Xác minh Web/API",
+  "Frontend/DOM": "Giao diện/DOM",
+  "Not recommended because required tools are unavailable: {skills}": "Không đề xuất vì thiếu công cụ cần thiết: {skills}"
 }

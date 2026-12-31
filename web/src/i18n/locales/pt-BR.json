@@ -6991,5 +6991,9 @@
   "Workgroup": "Grupo de trabalho",
   "Join state": "Estado de ingresso",
   "No archived assets": "Nenhum ativo arquivado",
-  "Archived assets appear here after you archive them.": "Os ativos arquivados aparecem aqui depois que você os arquiva."
+  "Archived assets appear here after you archive them.": "Os ativos arquivados aparecem aqui depois que você os arquiva.",
+  "Recommended Skill packs": "Pacotes de Skills recomendados",
+  "Web/API verification": "Verificação Web/API",
+  "Frontend/DOM": "Front-end/DOM",
+  "Not recommended because required tools are unavailable: {skills}": "Não recomendado porque faltam ferramentas necessárias: {skills}"
 }

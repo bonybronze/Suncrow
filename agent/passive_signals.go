@@ -174,6 +174,9 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) (str
 		limitation := cleanPassiveLine(s.Limitations, 160)
 
 		parts := []string{fmt.Sprintf("[%s] %s", sev, kind)}
+		if key := strings.TrimSpace(passiveSignalKey(s)); key != "" {
+			parts = append(parts, "key="+key)
+		}
 		if host != "" || tmpl != "" {
 			parts = append(parts, strings.TrimSpace(method+" "+host+tmpl))
 		}
@@ -202,7 +205,7 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) (str
 		return "", nil
 	}
 	var b strings.Builder
-	b.WriteString("\n\n[Passive traffic signals on declared scope hosts (new zero-request leads from already-recorded traffic; verify before reporting and inspect via traffic_get / traffic_signals or traffic_surface)]:\n")
+	b.WriteString("\n\n[Passive traffic signals on declared scope hosts (new zero-request leads from already-recorded traffic; pass key=... in traffic_signal_keys to hand a lead to a worker, verify before reporting, and inspect via traffic_get / traffic_signals or traffic_surface)]:\n")
 	b.WriteString(env.wrap(passiveSignalsField, strings.Join(lines, "\n")))
 	if omitted > 0 {
 		fmt.Fprintf(&b, "\n(%d more high/medium passive signal(s) omitted; call traffic_signals on a host for the full list.)", omitted)

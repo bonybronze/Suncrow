@@ -190,13 +190,16 @@ type ToolSet struct {
 	// taskHostScopeChecker re-reads the task's operator-approved egress scope.
 	// Nil or any lookup error fails closed when a capability cites traffic_refs.
 	taskHostScopeChecker func(ctx context.Context, taskID int64, host string) (bool, error)
-	as                   *db.AssetStore   // asset store (optional; nil = asset tools not available)
-	cs                   *db.CompanyStore // company store (optional)
-	ts                   *db.ExplorationStore
-	statefulGuard        *intercept.StatefulTargetGuard
-	strictGateConstant   *bool
-	worker               string
-	taskID               int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	// passiveSignalResolver returns the same task-owned, capture-gated signal set
+	// shown to the planner. Intent references may only select keys from this set.
+	passiveSignalResolver func(taskID int64) []PassiveSignalSummary
+	as                    *db.AssetStore   // asset store (optional; nil = asset tools not available)
+	cs                    *db.CompanyStore // company store (optional)
+	ts                    *db.ExplorationStore
+	statefulGuard         *intercept.StatefulTargetGuard
+	strictGateConstant    *bool
+	worker                string
+	taskID                int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
 	// ingestCompanies is the operator-authorized company scope for non-task
 	// sessions. Empty means new resource-plane writes are refused (fail closed).
 	ingestCompanies []int64
@@ -547,6 +550,57 @@ func (t *ToolSet) validateAssetRefIDs(raw []json.RawMessage) ([]int64, error) {
 		return nil, fmt.Errorf("asset_ref_ids require the asset store; asset-plane references are unavailable in this tool context")
 	}
 	return t.as.ValidateTaskAssetRefIDs(t.taskID, ids)
+}
+
+const maxIntentScanCandidates = 8
+
+func (t *ToolSet) validateScanCandidateIDs(raw []json.RawMessage) ([]int64, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	parsed, err := strictPIDList(raw, "scan_candidate_ids")
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[int64]struct{}, len(parsed))
+	ids := make([]int64, 0, len(parsed))
+	for _, id := range parsed {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) > maxIntentScanCandidates {
+		return nil, fmt.Errorf("scan_candidate_ids contains %d unique ids; at most %d are allowed", len(ids), maxIntentScanCandidates)
+	}
+	store, err := t.scanStore()
+	if err != nil {
+		return nil, fmt.Errorf("scan_candidate_ids are unavailable: %w", err)
+	}
+	rows, err := store.ScanCandidatesForTaskIntentCtx(context.Background(), t.taskID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("validate scan_candidate_ids: %w", err)
+	}
+	var invalid []string
+	for _, id := range ids {
+		candidate, ok := rows[id]
+		if !ok {
+			invalid = append(invalid, fmt.Sprintf("%d (not found in a scan job of this task)", id))
+			continue
+		}
+		if candidate.DuplicateOf != nil {
+			invalid = append(invalid, fmt.Sprintf("%d (duplicate of candidate %d; reference the canonical candidate)", id, *candidate.DuplicateOf))
+			continue
+		}
+		if candidate.State == "rejected" {
+			invalid = append(invalid, fmt.Sprintf("%d (rejected candidate)", id))
+		}
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("scan_candidate_ids refused: %s", strings.Join(invalid, ", "))
+	}
+	return ids, nil
 }
 
 func obj(props map[string]any, required ...string) map[string]any {
@@ -1658,18 +1712,20 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 
 // intentItem is one exploration direction of an add_intent batch/single call.
 type intentItem struct {
-	NotBefore    string            `json:"not_before"`
-	Summary      string            `json:"summary"`
-	AssetIDs     []json.RawMessage `json:"asset_ids"`
-	AssetRefIDs  []json.RawMessage `json:"asset_ref_ids"`
-	ParentIDs    []json.RawMessage `json:"parent_ids"`
-	Priority     int               `json:"priority"`
-	HypothesisID json.RawMessage   `json:"hypothesis_id"`
-	NewEvidence  string            `json:"new_evidence"`
-	ReopenReason string            `json:"reopen_reason"`
-	Gains        []json.RawMessage `json:"gains"`
-	Consumes     []json.RawMessage `json:"consumes"`
-	WaitForLease bool              `json:"wait_for_lease,omitempty"`
+	NotBefore         string            `json:"not_before"`
+	Summary           string            `json:"summary"`
+	AssetIDs          []json.RawMessage `json:"asset_ids"`
+	AssetRefIDs       []json.RawMessage `json:"asset_ref_ids"`
+	ParentIDs         []json.RawMessage `json:"parent_ids"`
+	Priority          int               `json:"priority"`
+	HypothesisID      json.RawMessage   `json:"hypothesis_id"`
+	NewEvidence       string            `json:"new_evidence"`
+	ReopenReason      string            `json:"reopen_reason"`
+	Gains             []json.RawMessage `json:"gains"`
+	Consumes          []json.RawMessage `json:"consumes"`
+	WaitForLease      bool              `json:"wait_for_lease,omitempty"`
+	ScanCandidateIDs  []json.RawMessage `json:"scan_candidate_ids"`
+	TrafficSignalKeys []string          `json:"traffic_signal_keys"`
 }
 
 // addOneIntent creates one intent node, links its upstream lineage, and returns the id.
@@ -1678,7 +1734,7 @@ type intentItem struct {
 // parent_ids empty for a top-level brand-new direction; it falls back to the origin
 // fact. This enforces at the creation path that "every intent links to a fact node and
 // is finding-driven rather than planned out of thin air".
-func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
+func (t *ToolSet) addOneIntent(it intentItem, passiveSignals ...[]PassiveSignalSummary) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
 	}
@@ -1721,6 +1777,14 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	scanCandidateIDs, err := t.validateScanCandidateIDs(it.ScanCandidateIDs)
+	if err != nil {
+		return 0, err
+	}
+	trafficSignalKeys, err := t.validateTrafficSignalKeys(it.TrafficSignalKeys, passiveSignals...)
+	if err != nil {
+		return 0, err
+	}
 	anchors := pidList(it.AssetIDs)
 	// Asset interception: if the assets bound to an intent hit the system's asset
 	// interception rules, the intent is forbidden from being dispatched.
@@ -1747,6 +1811,12 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	if len(assetRefIDs) > 0 {
 		payload["asset_ref_ids"] = assetRefIDs
+	}
+	if len(scanCandidateIDs) > 0 {
+		payload["scan_candidate_ids"] = scanCandidateIDs
+	}
+	if len(trafficSignalKeys) > 0 {
+		payload["traffic_signal_keys"] = trafficSignalKeys
 	}
 	if len(it.Gains) > 0 {
 		payload["gains"] = it.Gains
@@ -1788,19 +1858,21 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		"★Batch preferred: put multiple new directions filtered in one round into the intents array in a single submission (saves round trips vs. one call per item). Returns an ids array, same length and order as intents (failed items get id=0, details in errors). For a single intent, omit intents and pass the top-level summary.\n"+
 		"Stateful targets: check mutation_leases / lease_status before dispatching a competing mutating intent on an already-leased host (prefer read-only work, wait, or kill_work if stale).",
 		obj(map[string]any{
-			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
-			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
-			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
-			"asset_ref_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: cross-plane asset ref ids (intranet hosts/AD objects or cloud identities/apps/devices) targeted by this direction. Use ref_id values from asset-plane search/context tools; external asset ids still go in asset_ids."},
-			"not_before":     str("Optional RFC3339 time; do not execute this intent before it is due."),
-			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new recon direction (it is automatically attached to the task's origin fact)."},
-			"priority":       intp("priority 0-10, default 5"),
-			"hypothesis_id":  idp("optional: hypothesis node id this intent tests"),
-			"new_evidence":   str("required when reopening a closed hypothesis"),
-			"reopen_reason":  str("required when reopening a closed hypothesis"),
-			"gains":          map[string]any{"type": "array", "description": "capabilities this intent aims to acquire (capability ids or {verb,object} objects)", "items": map[string]any{}},
-			"consumes":       map[string]any{"type": "array", "description": "capabilities this intent depends on (capability ids or {verb,object} objects)", "items": map[string]any{}},
-			"wait_for_lease": map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
+			"intents":             map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
+			"summary":             str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
+			"asset_ids":           map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
+			"asset_ref_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: cross-plane asset ref ids (intranet hosts/AD objects or cloud identities/apps/devices) targeted by this direction. Use ref_id values from asset-plane search/context tools; external asset ids still go in asset_ids."},
+			"not_before":          str("Optional RFC3339 time; do not execute this intent before it is due."),
+			"parent_ids":          map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new recon direction (it is automatically attached to the task's origin fact)."},
+			"priority":            intp("priority 0-10, default 5"),
+			"hypothesis_id":       idp("optional: hypothesis node id this intent tests"),
+			"new_evidence":        str("required when reopening a closed hypothesis"),
+			"reopen_reason":       str("required when reopening a closed hypothesis"),
+			"gains":               map[string]any{"type": "array", "description": "capabilities this intent aims to acquire (capability ids or {verb,object} objects)", "items": map[string]any{}},
+			"consumes":            map[string]any{"type": "array", "description": "capabilities this intent depends on (capability ids or {verb,object} objects)", "items": map[string]any{}},
+			"wait_for_lease":      map[string]any{"type": "boolean", "description": "set true when queuing a mutating intent intentionally onto a host with an active mutation lease so the worker calls wait_for_lease first"},
+			"scan_candidate_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional unverified scan candidate ids (at most 8, duplicates are collapsed) that seed this validation direction. They are hints, not findings; the server verifies task ownership and rejects canonical-invalid, duplicate, or rejected rows."},
+			"traffic_signal_keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional capture-gated passive_traffic_signals keys (at most 8, duplicates are collapsed) that seed this verification direction. Keys must come from this task's current signal block; passive signals are symptom leads, not findings."},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if err := t.refuseInTriage("add_intent"); err != nil {
@@ -1820,8 +1892,17 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
 			createdAny := false
+			var passiveSignals []PassiveSignalSummary
+			for _, it := range items {
+				if len(it.TrafficSignalKeys) > 0 {
+					if t.passiveSignalResolver != nil && t.taskID > 0 {
+						passiveSignals = t.passiveSignalResolver(t.taskID)
+					}
+					break
+				}
+			}
 			for i, it := range items {
-				id, err := t.addOneIntent(it)
+				id, err := t.addOneIntent(it, passiveSignals)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
@@ -1924,6 +2005,11 @@ func (t *ToolSet) SetTaskTrafficHostChecker(fn func(ctx context.Context, taskID 
 // when a capability cites traffic_refs. Nil or an error fails closed.
 func (t *ToolSet) SetTaskHostScopeChecker(fn func(ctx context.Context, taskID int64, host string) (bool, error)) {
 	t.taskHostScopeChecker = fn
+}
+
+// SetPassiveSignals wires the per-task passive traffic signal resolver.
+func (t *ToolSet) SetPassiveSignals(fn func(taskID int64) []PassiveSignalSummary) {
+	t.passiveSignalResolver = fn
 }
 
 func (t *ToolSet) proveGoal() actool.CoreTool {

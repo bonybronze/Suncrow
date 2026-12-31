@@ -687,6 +687,13 @@ func (m *Manager) TrafficEnabled() bool {
 	return m.trafficOn
 }
 
+// TrafficAnalysisEnabled reports whether the recording store and its query tools
+// are currently available. This is the shared gate for traffic_* HostTools and
+// for passive traffic signals shown to agents.
+func (m *Manager) TrafficAnalysisEnabled() bool {
+	return m != nil && m.traffic != nil && m.TrafficEnabled()
+}
+
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
 // rebuild the agents (applyLLM) afterwards so the new proxy/tools/prompt take hold.
 func (m *Manager) SetTrafficEnabled(on bool) error {
@@ -1010,7 +1017,7 @@ func encodeJSON(v any) json.RawMessage {
 // traffic tools, gated by the global capture switch: empty when capture is off, so
 // no agent gets traffic_search/traffic_get regardless of binding.
 func (m *Manager) HostTools() []actool.CoreTool {
-	if m.traffic == nil || !m.TrafficEnabled() {
+	if !m.TrafficAnalysisEnabled() {
 		return nil
 	}
 	return m.traffic.Tools()

@@ -539,8 +539,31 @@ func plannerSystem(goal, dataDir, workDir string, priorityAvailability ...bool) 
 
 The injected candidate list is an advisory default order when choosing a NEW inspection target, not a mandatory execution queue or an authorization. Follow-up intents on the same target or verification chain and pure reporting rounds do not need a decision record. When you choose a listed candidate as the next new target, call record_priority_decision with decision=selected and the concrete reason/action before add_intent. When you deliberately defer a listed candidate that was a plausible next step, record decision=skipped with the goal, evidence, coverage, or budget reason. When you choose a scoped target that is not in the shown queue, record decision=outside_queue with the reason it is more valuable now. Prefer the injected snapshot block over calling list_priority_entries; call list_priority_entries only when no candidates were injected or you need a fresh queue. These audit records preserve the score snapshot; they do not grant authorization or execute work.`
 	}
-	return body + priorityRule + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock() + outputLanguageRule
+	return body + priorityRule + plannerScanProfileRule + plannerScanCandidateRule + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock() + outputLanguageRule
 }
+
+const plannerScanProfileRule = `
+
+[Code-owned scan profile routing]
+
+When a scan job fits the next step, first call list_scan_profiles and pass the fitting id explicitly as profile_id to create_scan_job. Do not keep the default web-baseline for every target. Use this routing as a starting point, then prefer a more specific enabled profile from the list:
+- unknown target or first broad check: web-baseline
+- ordinary web crawl: web-deep
+- directory/content discovery: web-dir or web-dir-balanced
+- SPA/browser-oriented surface: web-spa or web-browser
+- API, JavaScript, or XHR surface: web-api
+- IP/CIDR/port surface: port-surface, full-port-surface, port-deep, or port-nse
+- screenshot-only pass: http-screenshot
+- refresh existing asset metadata: asset-refresh
+- broad full pass after focused checks: full-surface or web-full
+
+Avoid repeating an equivalent scan when an open/running job or fresh candidates already cover it. Passing no profile_id is only a fallback when no listed profile fits; it falls back to web-baseline. Scans produce observations and unverified candidates, never findings.`
+
+const plannerScanCandidateRule = `
+
+[Code-owned scan candidate handoff]
+
+When a scan candidate is the starting point of an intent, pass its canonical id in scan_candidate_ids (at most 8) instead of copying its details into the summary. When a capture-gated passive_traffic_signals entry is the starting point, pass its key in traffic_signal_keys (at most 8); these signals are symptom leads, not findings. The worker must reproduce the behavior with live evidence before calling report_finding. Do not pass duplicate or rejected candidates, forged traffic keys, or references from another task.`
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
 // steps (so users can see how it reads the situation and judges goals — the
@@ -608,6 +631,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// runs in a detached goroutine so it never adds latency to this round.
 	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
+	tsx.SetPassiveSignals(p.passiveSignals)
 	tsx.SetOperatorText(rootGoal, rootDesc)
 	tsx.SetFindingRecorder(p.findingRecorder)
 	tsx.SetTriageClient(p.triage)

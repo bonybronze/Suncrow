@@ -7018,5 +7018,9 @@
   "Stored — leave blank to keep": "已保存 — 留空表示保持不变",
   "Enter password": "输入密码",
   "Clear stored password": "清除已保存的密码",
-  "IMAP is selected but not usable yet. Complete the domain, host, username, password and port fields before saving, or leave another provider enabled for fallback.": "已选择 IMAP 但暂不可用。保存前请补全测试域、主机、用户名、密码和端口，或者保留另一个 provider 作为回退。"
+  "IMAP is selected but not usable yet. Complete the domain, host, username, password and port fields before saving, or leave another provider enabled for fallback.": "已选择 IMAP 但暂不可用。保存前请补全测试域、主机、用户名、密码和端口，或者保留另一个 provider 作为回退。",
+  "Recommended Skill packs": "推荐 Skill 组合",
+  "Web/API verification": "Web/API 验证",
+  "Frontend/DOM": "前端/DOM",
+  "Not recommended because required tools are unavailable: {skills}": "因缺少所需工具，未推荐：{skills}"
 }

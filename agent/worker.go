@@ -102,6 +102,9 @@ type Worker struct {
 	// it with a per-run data envelope (field=lessons) and appends it after the
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
+	// passiveSignals resolves the task's capture-gated passive traffic signals
+	// for intent references; the same resolver is handed to the worker ToolSet.
+	passiveSignals func(taskID int64) []PassiveSignalSummary
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -139,6 +142,11 @@ func (w *Worker) nonStreaming() bool { return w.nonStreamingFn != nil && w.nonSt
 // context-compression mechanism. nil/unset = off (built-in compaction). Read per
 // run so the settings toggle takes effect without rebuilding the agent.
 func (w *Worker) SetNoaEnabled(fn func() bool) { w.noaEnabledFn = fn }
+
+// SetPassiveSignals wires the per-task passive traffic signal resolver.
+func (w *Worker) SetPassiveSignals(fn func(taskID int64) []PassiveSignalSummary) {
+	w.passiveSignals = fn
+}
 
 // SetMaxTokens wires a resolver for the per-reply output cap. nil/unset or 0 =
 // send no cap and let the endpoint decide. Read per run, like nonStreaming.
@@ -617,6 +625,7 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	tsx := NewToolSet(ts, name)
+	tsx.SetPassiveSignals(w.passiveSignals)
 	tsx.SetFindingRecorder(w.findingRecorder)
 	if c, ok := w.findingRecorder.(TrafficCaptureChecker); ok {
 		tsx.SetTrafficProofChecker(c.TrafficExists)

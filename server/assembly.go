@@ -154,27 +154,21 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				}
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
-				dial, shared := m, false
-				if agent.SandboxRequired() && (m.Transport == "" || m.Transport == "stdio") {
-					log.Printf("[sandbox] skipping local stdio MCP %q on panel (SUNCROW_SANDBOX=required: panel never runs local agent subprocesses)", m.Name)
+				sharedCandidate := browser != nil && isSharedBrowserMCP(m)
+				dial, shared, revoke, skipLog := resolveMCPDialTarget(
+					ctx, m, sharedCandidate, agent.SandboxRequired(),
+					func() (*db.MCPServer, bool, func()) {
+						return prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
+					},
+				)
+				if revoke != nil {
+					browserRevokes = append(browserRevokes, revoke)
+				}
+				if skipLog != "" {
+					log.Print(skipLog)
 					continue
 				}
-				if sandboxBlocksRemoteMCP(m) && !(browser != nil && isSharedBrowserMCP(m)) {
-					log.Printf("[sandbox] skipping untrusted remote MCP %q on panel (explicitly mark trusted_external only for an operator-trusted external service)", m.Name)
-					continue
-				}
-				if browser != nil && isSharedBrowserMCP(m) {
-					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
-						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (SUNCROW_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
-						continue
-					}
-					var revoke func()
-					dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
-					if revoke != nil {
-						browserRevokes = append(browserRevokes, revoke)
-					}
-					usedSharedBrowser = usedSharedBrowser || shared
-				}
+				usedSharedBrowser = usedSharedBrowser || shared
 				cl, err := connectMCP(ctx, dial, priv)
 				if err != nil {
 					logMCPFailure(m.Name, "connect", err)

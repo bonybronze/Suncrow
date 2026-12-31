@@ -951,11 +951,21 @@ func (s *ScanStore) ListScanJobCandidatesFiltered(jobID int64, limit int, catego
 
 // ListScanJobCandidatesFilteredCtx is ListScanJobCandidatesFiltered with request cancellation.
 func (s *ScanStore) ListScanJobCandidatesFilteredCtx(ctx context.Context, jobID int64, limit int, category string, includeDuplicates bool) ([]scan.Candidate, error) {
+	return s.ListScanJobCandidatesFilteredPageCtx(ctx, jobID, limit, 0, category, includeDuplicates)
+}
+
+// ListScanJobCandidatesFilteredPageCtx returns one newest-first candidate page.
+// Count it with CountScanJobCandidatesFilteredCtx when the caller needs the real
+// total rather than a page length.
+func (s *ScanStore) ListScanJobCandidatesFilteredPageCtx(ctx context.Context, jobID int64, limit, offset int, category string, includeDuplicates bool) ([]scan.Candidate, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
+	if offset < 0 {
+		offset = 0
+	}
 	query := `
-SELECT c.id, c.job_id, c.run_id, c.observation_id, c.finding_id, c.engine, c.severity, c.title,
+SELECT c.id, c.job_id, c.run_id, c.observation_id, c.finding_id, c.engine, c.template_id, c.severity, c.title,
        c.asset_key, c.category, c.state, c.data, c.fingerprint, c.duplicate_of,
        canon.job_id, c.created_at, c.updated_at
 FROM scan_candidates c
@@ -972,8 +982,8 @@ WHERE c.job_id=$1`
 		query += fmt.Sprintf(" AND c.category=$%d", len(args)+1)
 		args = append(args, category)
 	}
-	query += fmt.Sprintf(" ORDER BY c.id DESC LIMIT $%d", len(args)+1)
-	args = append(args, limit)
+	query += fmt.Sprintf(" ORDER BY c.id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
+	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -989,7 +999,7 @@ WHERE c.job_id=$1`
 			canonJob  sql.NullInt64
 			raw       []byte
 		)
-		if err := rows.Scan(&c.ID, &c.JobID, &c.RunID, &obsID, &finding, &c.Engine,
+		if err := rows.Scan(&c.ID, &c.JobID, &c.RunID, &obsID, &finding, &c.Engine, &c.TemplateID,
 			&c.Severity, &c.Title, &c.AssetKey, &c.Category, &c.State, &raw,
 			&c.Fingerprint, &duplicate, &canonJob, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
@@ -1000,6 +1010,72 @@ WHERE c.job_id=$1`
 		c.CanonicalJobID = nullInt64Ptr(canonJob)
 		c.Data = rawJSONOrObject(raw)
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// CountScanJobCandidatesFilteredCtx counts every visible candidate matching the
+// same filters as the list query, independent of pagination.
+func (s *ScanStore) CountScanJobCandidatesFilteredCtx(ctx context.Context, jobID int64, category string, includeDuplicates bool) (int, error) {
+	query := `SELECT count(*) FROM scan_candidates c WHERE c.job_id=$1`
+	args := []any{jobID}
+	if !includeDuplicates {
+		query += " AND c.duplicate_of IS NULL"
+	}
+	if category != "" {
+		if !scan.ValidCandidateCategory(category) {
+			return 0, fmt.Errorf("invalid candidate category %q", category)
+		}
+		query += fmt.Sprintf(" AND c.category=$%d", len(args)+1)
+		args = append(args, category)
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// ScanCandidatesForTaskIntentCtx loads candidate rows referenced by an intent.
+// The query is scoped through scan_jobs.task_id so a caller can distinguish the
+// candidates it may reference from rows belonging to another task.
+func (s *ScanStore) ScanCandidatesForTaskIntentCtx(ctx context.Context, taskID int64, ids []int64) (map[int64]scan.Candidate, error) {
+	out := make(map[int64]scan.Candidate, len(ids))
+	if taskID <= 0 || len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT c.id, c.job_id, c.run_id, c.observation_id, c.finding_id, c.engine,
+       c.template_id, c.severity, c.title, c.asset_key, c.category, c.state,
+       c.data, c.fingerprint, c.duplicate_of, canon.job_id, c.created_at, c.updated_at
+FROM scan_candidates c
+JOIN scan_jobs j ON j.id = c.job_id
+LEFT JOIN scan_candidates canon ON canon.id = c.duplicate_of
+WHERE j.task_id=$1 AND c.id = ANY($2::bigint[])`, taskID, marshalInt64Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			c         scan.Candidate
+			obsID     sql.NullInt64
+			finding   sql.NullInt64
+			duplicate sql.NullInt64
+			canonJob  sql.NullInt64
+			raw       []byte
+		)
+		if err := rows.Scan(&c.ID, &c.JobID, &c.RunID, &obsID, &finding, &c.Engine,
+			&c.TemplateID, &c.Severity, &c.Title, &c.AssetKey, &c.Category, &c.State,
+			&raw, &c.Fingerprint, &duplicate, &canonJob, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, err
+		}
+		c.ObservationID = nullInt64Ptr(obsID)
+		c.FindingID = nullInt64Ptr(finding)
+		c.DuplicateOf = nullInt64Ptr(duplicate)
+		c.CanonicalJobID = nullInt64Ptr(canonJob)
+		c.Data = rawJSONOrObject(raw)
+		out[c.ID] = c
 	}
 	return out, rows.Err()
 }

@@ -206,6 +206,36 @@ WHERE kind='scan_job_finished' AND snapshot->>'job_id'=$1`, fmt.Sprint(job.ID)).
 	if len(candidates) != 1 || candidates[0].Title != "test candidate" {
 		t.Fatalf("candidates = %+v", candidates)
 	}
+	if candidates[0].TemplateID != "test-template" {
+		t.Fatalf("candidate template_id = %q, want test-template", candidates[0].TemplateID)
+	}
+	for i := range 2 {
+		key := fmt.Sprintf("read-page-%d-%d", job.ID, i)
+		if _, err := d.Exec(`
+INSERT INTO scan_candidates(job_id,run_id,engine,severity,title,asset_key,category,state,data,fingerprint,dedup_key,template_id)
+VALUES($1,$2,'nuclei','high',$3,$4,'vulnerability','new','{}'::jsonb,$5,$5,'paged-template')`,
+			job.ID, candidates[0].RunID, key, webURL, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	candidateTotal, err := store.CountScanJobCandidatesFilteredCtx(context.Background(), job.ID, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidateTotal != 3 {
+		t.Fatalf("candidate count = %d, want 3", candidateTotal)
+	}
+	firstPage, err := store.ListScanJobCandidatesFilteredPageCtx(context.Background(), job.ID, 1, 0, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondPage, err := store.ListScanJobCandidatesFilteredPageCtx(context.Background(), job.ID, 1, 1, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(firstPage) != 1 || len(secondPage) != 1 || firstPage[0].ID == secondPage[0].ID {
+		t.Fatalf("candidate pages overlap or are empty: first=%+v second=%+v", firstPage, secondPage)
+	}
 	observations, total, err := store.ListScanJobObservations(job.ID, 10, 0)
 	if err != nil {
 		t.Fatal(err)

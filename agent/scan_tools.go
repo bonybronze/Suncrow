@@ -85,7 +85,7 @@ func (t *ToolSet) scanStatus(store *db.ScanStore, job *scan.Job) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	candidates, err := store.ListScanJobCandidates(job.ID, 500, "")
+	candidateTotal, err := store.CountScanJobCandidatesFilteredCtx(context.Background(), job.ID, "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -105,10 +105,10 @@ func (t *ToolSet) scanStatus(store *db.ScanStore, job *scan.Job) (map[string]any
 		"job": job, "terminal": terminal, "steps": stepView,
 		"work_item_count": len(items), "work_items_by_state": byState,
 		"work_items_by_engine": byEngine, "work_items": compact,
-		"observations": obsTotal, "candidates": len(candidates), "artifacts": len(artifacts),
+		"observations": obsTotal, "candidates": candidateTotal, "artifacts": len(artifacts),
 	}
 	if terminal {
-		t.recordScanSummaryFact(job, obsTotal, len(candidates))
+		t.recordScanSummaryFact(job, obsTotal, candidateTotal)
 	}
 	return out, nil
 }
@@ -132,7 +132,7 @@ func (t *ToolSet) recordScanSummaryFact(job *scan.Job, observations, candidates 
 
 func (t *ToolSet) createScanJobTool() actool.CoreTool {
 	return writeTool("create_scan_job",
-		"Create and start one immediate scan job for this task. This is the safe way to run a batch of recon/scan engines: do not hand-write subfinder/httpx/nuclei shell pipelines in the worker when a scan job fits. The target must already be within this task's operator-approved scope; the server re-checks and snapshots it. The job is one-shot (origin=manual, target_source=ai) and uses the built-in web-baseline profile by default. This tool cannot create or modify a recurring schedule. Candidates produced by nuclei are unverified hints, never findings: use list_scan_results, verify with evidence, then report_finding.",
+		"Create and start one immediate scan job for this task. This is the safe way to run a batch of recon/scan engines: do not hand-write subfinder/httpx/nuclei shell pipelines in the worker when a scan job fits. The target must already be within this task's operator-approved scope; the server re-checks and snapshots it. The job is one-shot (origin=manual, target_source=ai). Call list_scan_profiles first and choose a profile for the target shape; omit profile_id only when none fits, in which case it falls back to web-baseline. This tool cannot create or modify a recurring schedule. Candidates produced by nuclei are unverified hints, never findings: use list_scan_results, verify with evidence, then report_finding.",
 		obj(map[string]any{
 			"name": str("optional job name (<=200 bytes; generated when omitted)"),
 			"scope": map[string]any{
@@ -146,7 +146,7 @@ func (t *ToolSet) createScanJobTool() actool.CoreTool {
 					"urls":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				},
 			},
-			"profile_id": idp("optional scan template/profile id; omit to use web-baseline"),
+			"profile_id": idp("scan template/profile id chosen from list_scan_profiles; omit only when none fits (fallback: web-baseline)"),
 			"node_placement": map[string]any{"type": "string", "enum": []string{"local_only", "local_first", "auto", "remote_optimized"},
 				"description": "where to run: local built-in node (default), local first, any online node, or capacity-balanced remote nodes with local fallback; pinned placement is not available to the agent"},
 			"allow_remote_overflow": map[string]any{"type": "boolean",
@@ -278,6 +278,8 @@ func (t *ToolSet) listScanResultsTool() actool.CoreTool {
 			"include_duplicates": map[string]any{
 				"type": "boolean", "description": "include candidates already linked to a canonical duplicate",
 			},
+			"candidate_limit":  intp("candidates per page (1-500, default 100)"),
+			"candidate_offset": intp("candidate offset (default 0)"),
 		}, "job_id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -291,6 +293,8 @@ func (t *ToolSet) listScanResultsTool() actool.CoreTool {
 				SinceID           int64  `json:"since_id"`
 				Category          string `json:"category"`
 				IncludeDuplicates bool   `json:"include_duplicates"`
+				CandidateLimit    int    `json:"candidate_limit"`
+				CandidateOffset   int    `json:"candidate_offset"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil || a.JobID <= 0 {
 				return actool.Errorf("job_id is required"), nil
@@ -317,9 +321,24 @@ func (t *ToolSet) listScanResultsTool() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("observations: " + err.Error()), nil
 			}
-			candidates, err := store.ListScanJobCandidatesFiltered(job.ID, 100, a.Category, a.IncludeDuplicates)
+			candidateLimit := a.CandidateLimit
+			if candidateLimit <= 0 {
+				candidateLimit = 100
+			}
+			if candidateLimit > 500 {
+				candidateLimit = 500
+			}
+			candidateOffset := a.CandidateOffset
+			if candidateOffset < 0 {
+				candidateOffset = 0
+			}
+			candidates, err := store.ListScanJobCandidatesFilteredPageCtx(context.Background(), job.ID, candidateLimit, candidateOffset, a.Category, a.IncludeDuplicates)
 			if err != nil {
 				return actool.Errorf("candidates: " + err.Error()), nil
+			}
+			candidateTotal, err := store.CountScanJobCandidatesFilteredCtx(context.Background(), job.ID, a.Category, a.IncludeDuplicates)
+			if err != nil {
+				return actool.Errorf("candidates count: " + err.Error()), nil
 			}
 			artifacts, err := store.ListScanArtifacts(job.ID)
 			if err != nil {
@@ -328,8 +347,10 @@ func (t *ToolSet) listScanResultsTool() actool.CoreTool {
 			return jsonResult(map[string]any{
 				"job_id": job.ID, "status": job.Status, "terminal": scanTerminal(job.Status),
 				"observations": obs, "observations_total": total, "limit": limit, "offset": offset,
-				"candidates": candidates, "candidates_total": len(candidates),
-				"artifacts": artifacts, "note": "candidates are unverified hints, not findings",
+				"candidates": candidates, "candidates_total": candidateTotal,
+				"candidate_limit": candidateLimit, "candidate_offset": candidateOffset,
+				"candidates_truncated": candidateOffset+len(candidates) < candidateTotal,
+				"artifacts":            artifacts, "note": "candidates are unverified hints, not findings",
 				"filters": map[string]any{
 					"kind": a.Kind, "asset_key": a.AssetKey, "engine": a.Engine,
 					"query": a.Query, "since_id": a.SinceID, "category": a.Category,
@@ -346,7 +367,7 @@ func (t *ToolSet) listScanResultsTool() actool.CoreTool {
 // version of each profile name.
 func (t *ToolSet) listScanProfilesTool() actool.CoreTool {
 	return readTool("list_scan_profiles",
-		"List the enabled scan profiles that create_scan_job accepts as profile_id: id, name, version, description and the engines (stage chain) it runs. Read-only: this tool cannot create, edit, enable or schedule profiles. Pick the profile whose description/engines fit the intent, pass its id as profile_id to create_scan_job; omit profile_id there to use the default web-baseline. Any scan only produces observations and unverified candidates — verify before report_finding.",
+		"List the enabled scan profiles that create_scan_job accepts as profile_id: id, name, version, description and the engines (stage chain) it runs. Read-only: this tool cannot create, edit, enable or schedule profiles. Pick the profile whose description/engines fit the target and intent, then pass its id as profile_id to create_scan_job; omit profile_id only when none fits (fallback: web-baseline). Any scan only produces observations and unverified candidates — verify before report_finding.",
 		obj(map[string]any{}),
 		func(_ context.Context, _ json.RawMessage) (actool.Result, error) {
 			store, err := t.scanStore()

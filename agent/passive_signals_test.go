@@ -17,7 +17,7 @@ func TestPassiveSignalsNewUpgradeAndRetry(t *testing.T) {
 	p.SetPassiveSignals(func(int64) []PassiveSignalSummary { return []PassiveSignalSummary{lead} })
 	env := newDataEnvelope()
 	block, shown := p.passiveSignalsBlock(42, env)
-	if !strings.Contains(block, "cors_misconfig") || !strings.Contains(block, dataMarkerStem) || len(shown) != 1 {
+	if !strings.Contains(block, "cors_misconfig") || !strings.Contains(block, "key="+lead.Key) || !strings.Contains(block, dataMarkerStem) || len(shown) != 1 {
 		t.Fatalf("first round missing lead or envelope: block=%q shown=%d", block, len(shown))
 	}
 	// A round that failed before completing does not mark the leads seen.

@@ -613,6 +613,7 @@ type Candidate struct {
 	ObservationID  *int64          `json:"observation_id,omitempty"`
 	FindingID      *int64          `json:"finding_id,omitempty"`
 	Engine         string          `json:"engine"`
+	TemplateID     string          `json:"template_id,omitempty"`
 	Severity       string          `json:"severity"`
 	Title          string          `json:"title"`
 	AssetKey       string          `json:"asset_key"`

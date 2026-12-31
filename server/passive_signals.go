@@ -28,7 +28,7 @@ type declaredSignalTarget struct {
 // already-recorded traffic across the task's declared scope hosts only. It
 // never scans auto-derived scope rows and sends no network requests.
 func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSummary {
-	if s == nil || s.m == nil || s.m.traffic == nil || s.m.pg == nil || taskID <= 0 {
+	if s == nil || s.m == nil || !s.m.TrafficAnalysisEnabled() || s.m.pg == nil || taskID <= 0 {
 		return nil
 	}
 	targets := s.declaredScopeTargetsForSignals(taskID)
