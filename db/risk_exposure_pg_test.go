@@ -74,7 +74,7 @@ SELECT id FROM asset_refs WHERE plane = 'external' AND local_id = $1`, assetID).
 		t.Fatal(err)
 	}
 
-	summary, err := store.RiskExposureSummary(ctx, companyID)
+	summary, err := store.RiskExposureSummary(ctx, companyID, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ SELECT id FROM asset_refs WHERE plane = 'external' AND local_id = $1`, assetID).
 		t.Fatalf("overdue kev = %+v", summary.OverdueKEV)
 	}
 
-	other, err := store.RiskExposureSummary(ctx, otherID)
+	other, err := store.RiskExposureSummary(ctx, otherID, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,11 +103,43 @@ SELECT id FROM asset_refs WHERE plane = 'external' AND local_id = $1`, assetID).
 		t.Fatalf("other company scope leaked: %+v", other)
 	}
 
-	all, err := store.RiskExposureSummary(ctx, 0)
+	all, err := store.RiskExposureSummary(ctx, 0, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if all.Confirmed.CVEs < 1 || all.Leads.CVEs < 1 {
 		t.Fatalf("all-company scope lost rows: %+v", all)
+	}
+
+	if err := store.ReplaceRiskCVELeads(ctx, old, "risk-matcher-v5", []RiskIntelLead{
+		{AssetRefID: refB, AssetID: assetB, CompanyID: companyID, ProductKey: "widget", ProductName: "Acme Widget", Reason: "version_missing", VersionState: "unknown"},
+		{AssetRefID: refB, AssetID: assetB, CompanyID: companyID, ProductKey: "gadget", ProductName: "Acme Gadget", Reason: "version_missing", VersionState: "unknown"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	firstPage, err := store.RiskExposureSummary(ctx, companyID, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstPage.LeadGroupTotal != 2 || len(firstPage.LeadGroups) != 1 ||
+		!firstPage.LeadGroupHasMore || firstPage.LeadGroupLimit != 1 ||
+		firstPage.LeadGroupOffset != 0 {
+		t.Fatalf("first lead group page = %+v", firstPage)
+	}
+	secondPage, err := store.RiskExposureSummary(ctx, companyID, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secondPage.LeadGroupTotal != 2 || len(secondPage.LeadGroups) != 1 ||
+		secondPage.LeadGroupHasMore || secondPage.LeadGroupOffset != 1 ||
+		secondPage.LeadGroups[0].ProductKey == firstPage.LeadGroups[0].ProductKey {
+		t.Fatalf("second lead group page = %+v", secondPage)
+	}
+	clamped, err := store.RiskExposureSummary(ctx, companyID, 1, 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clamped.LeadGroupOffset != 1 || len(clamped.LeadGroups) != 1 || clamped.LeadGroupHasMore {
+		t.Fatalf("clamped lead group page = %+v", clamped)
 	}
 }

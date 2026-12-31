@@ -5423,6 +5423,10 @@ export interface RiskExposureOverview {
     confirmed: RiskExposureCounts;
     leads: RiskExposureCounts;
     lead_groups: RiskLeadGroup[];
+    lead_group_total: number;
+    lead_group_offset: number;
+    lead_group_limit: number;
+    lead_group_has_more: boolean;
     overdue_kev: { confirmed_cves: number; lead_cves: number };
     processed_matches: number;
     linked_finding_matches: number;

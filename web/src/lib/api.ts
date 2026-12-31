@@ -3908,8 +3908,13 @@ export const api = {
   },
   syncRiskCalendar: () =>
     post<{ started: boolean; last_sync_at: string; last_error: string }>("/scan/risk-calendar/sync"),
-  riskExposureOverview: (companyId?: number | null) => {
-    const suffix = companyId ? `?company_id=${companyId}` : "";
+  riskExposureOverview: (companyId?: number | null, options?: { groupLimit?: number; groupOffset?: number }) => {
+    const params = new URLSearchParams();
+    if (companyId) params.set("company_id", String(companyId));
+    if (options?.groupLimit !== undefined) params.set("group_limit", String(options.groupLimit));
+    if (options?.groupOffset !== undefined) params.set("group_offset", String(options.groupOffset));
+    const query = params.toString();
+    const suffix = query ? `?${query}` : "";
     return get<RiskExposureOverview>(`/scan/risk/exposure-overview${suffix}`);
   },
   riskLeads: (

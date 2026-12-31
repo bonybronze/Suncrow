@@ -95,13 +95,27 @@ func (s *Server) riskExposureOverview(w http.ResponseWriter, r *http.Request) {
 	if companyID < 0 {
 		companyID = 0
 	}
+	groupLimit := 10
+	if raw := strings.TrimSpace(r.URL.Query().Get("group_limit")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 100 {
+			writeErr(w, http.StatusBadRequest, "group_limit must be between 1 and 100")
+			return
+		}
+		groupLimit = value
+	}
+	groupOffset, err := riskCalendarOffsetParam(r.URL.Query().Get("group_offset"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "group_offset must be a non-negative integer")
+		return
+	}
 	store := pg.RiskCalendar()
 	counts, err := store.RiskAssetCoverageCounts(ctx)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	summary, err := store.RiskExposureSummary(ctx, companyID)
+	summary, err := store.RiskExposureSummary(ctx, companyID, groupLimit, groupOffset)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

@@ -27,6 +27,7 @@ import type { RiskExposureOverview as RiskExposureOverviewData, RiskIntelQueueIt
 import { cn } from "@/lib/utils";
 
 const LEAD_PAGE_SIZE = 50;
+const GROUP_PAGE_SIZE = 10;
 
 function versionAttemptLabel(outcome?: string): string {
   switch (outcome) {
@@ -137,6 +138,8 @@ export function RiskExposureWorkbench({
   const [data, setData] = React.useState<RiskExposureOverviewData | null>(null);
   const [error, setError] = React.useState("");
   const [loading, setLoading] = React.useState(true);
+  const [groupOffset, setGroupOffset] = React.useState(0);
+  const [groupLoading, setGroupLoading] = React.useState(false);
   const [coverageOpen, setCoverageOpen] = React.useState(false);
   const [selectedKey, setSelectedKey] = React.useState("");
   const [leads, setLeads] = React.useState<RiskLead[]>([]);
@@ -145,6 +148,7 @@ export function RiskExposureWorkbench({
   const [leadLoading, setLeadLoading] = React.useState(false);
   const [leadError, setLeadError] = React.useState("");
   const leadRequestSeq = React.useRef(0);
+  const groupRequestSeq = React.useRef(0);
   const [confirmedItems, setConfirmedItems] = React.useState<RiskIntelQueueItem[]>([]);
   const [confirmedLoading, setConfirmedLoading] = React.useState(false);
   const [collectingLead, setCollectingLead] = React.useState<number | null>(null);
@@ -153,26 +157,30 @@ export function RiskExposureWorkbench({
   React.useEffect(() => {
     void refreshKey;
     let cancelled = false;
+    const seq = ++groupRequestSeq.current;
+    setGroupLoading(false);
     leadRequestSeq.current += 1;
     setSelectedKey("");
+    setGroupOffset(0);
     setLeads([]);
     setLeadTotal(0);
     setLeadHasMore(false);
     setLeadError("");
     setLoading(true);
     api
-      .riskExposureOverview(companyId)
+      .riskExposureOverview(companyId, { groupLimit: GROUP_PAGE_SIZE, groupOffset: 0 })
       .then((next) => {
-        if (cancelled) return;
+        if (cancelled || seq !== groupRequestSeq.current) return;
         setData(next);
+        setGroupOffset(next.summary.lead_group_offset ?? 0);
         setError("");
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (cancelled || seq !== groupRequestSeq.current) return;
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && seq === groupRequestSeq.current) setLoading(false);
       });
     return () => {
       cancelled = true;
@@ -268,16 +276,60 @@ export function RiskExposureWorkbench({
     }
   }, [companyId, leadHasMore, leadLoading, leads.length, selectedKey]);
 
+  const goToGroupOffset = React.useCallback(
+    async (nextOffset: number) => {
+      if (groupLoading || nextOffset < 0) return;
+      const seq = ++groupRequestSeq.current;
+      leadRequestSeq.current += 1;
+      setSelectedKey("");
+      setLeads([]);
+      setLeadTotal(0);
+      setLeadHasMore(false);
+      setLeadError("");
+      setGroupLoading(true);
+      try {
+        const next = await api.riskExposureOverview(companyId, {
+          groupLimit: GROUP_PAGE_SIZE,
+          groupOffset: nextOffset,
+        });
+        if (seq !== groupRequestSeq.current) return;
+        setData(next);
+        setGroupOffset(next.summary.lead_group_offset ?? 0);
+        setError("");
+      } catch (err) {
+        if (seq !== groupRequestSeq.current) return;
+        toast.error(t("Failed to load exposure overview"), {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        if (seq === groupRequestSeq.current) setGroupLoading(false);
+      }
+    },
+    [companyId, groupLoading],
+  );
+
   const refreshAfterCollection = React.useCallback(
     async (productKey: string) => {
+      const seq = ++groupRequestSeq.current;
       try {
         const [overview, page] = await Promise.all([
-          api.riskExposureOverview(companyId),
+          api.riskExposureOverview(companyId, {
+            groupLimit: GROUP_PAGE_SIZE,
+            groupOffset,
+          }),
           selectedKey === productKey
             ? api.riskLeads({ companyId, productKey, limit: LEAD_PAGE_SIZE, offset: 0 })
             : Promise.resolve(null),
         ]);
+        if (seq !== groupRequestSeq.current) return;
         setData(overview);
+        setGroupOffset(overview.summary.lead_group_offset ?? 0);
+        if (!overview.summary.lead_groups.some((group) => group.product_key === selectedKey)) {
+          setSelectedKey("");
+          setLeads([]);
+          setLeadTotal(0);
+          setLeadHasMore(false);
+        }
         if (page && selectedKey === productKey) {
           setLeads(page.leads);
           setLeadTotal(page.total);
@@ -287,7 +339,7 @@ export function RiskExposureWorkbench({
         // Collection remains visible through the next explicit refresh.
       }
     },
-    [companyId, selectedKey],
+    [companyId, groupOffset, selectedKey],
   );
 
   const collectVersion = React.useCallback(
@@ -376,6 +428,11 @@ export function RiskExposureWorkbench({
   const overdueTotal = summary.overdue_kev.confirmed_cves + summary.overdue_kev.lead_cves;
   const hasExposure = summary.confirmed.rows > 0 || summary.leads.rows > 0;
   const activeGroup = summary.lead_groups.find((group) => group.product_key === selectedKey) ?? null;
+  const groupTotal = summary.lead_group_total ?? summary.lead_groups.length;
+  const groupLimit = summary.lead_group_limit || GROUP_PAGE_SIZE;
+  const currentGroupOffset = summary.lead_group_offset ?? 0;
+  const groupPage = Math.floor(currentGroupOffset / groupLimit) + 1;
+  const groupPages = Math.max(1, Math.ceil(groupTotal / groupLimit));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -588,7 +645,7 @@ export function RiskExposureWorkbench({
             {t("Product present, version unrecorded — needs verification, not a vulnerability conclusion")}
           </span>
           <span className="ml-auto whitespace-nowrap text-[11px] tabular-nums text-muted-foreground">
-            {t("{count} product groups", { count: summary.lead_groups.length })}
+            {t("{count} product groups", { count: groupTotal })}
           </span>
         </div>
         <div
@@ -603,7 +660,12 @@ export function RiskExposureWorkbench({
           <span>{t("Exposure age")}</span>
           <span />
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div
+          className={cn(
+            "min-h-0 flex-1 overflow-y-auto overscroll-contain transition-opacity",
+            groupLoading && "opacity-60",
+          )}
+        >
           {summary.lead_groups.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-muted-foreground">
               {t("No version-to-verify product leads in scope")}
@@ -864,6 +926,38 @@ export function RiskExposureWorkbench({
               </div>
             );
           })}
+          {groupTotal > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/10 px-4 py-2 text-[11px] text-muted-foreground">
+              <span className="tabular-nums">
+                {t("Page {page} of {pages}", { page: groupPage, pages: groupPages })}
+                {" · "}
+                {t("{count} product groups", { count: groupTotal })}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  disabled={groupLoading || currentGroupOffset <= 0}
+                  onClick={() => void goToGroupOffset(Math.max(0, currentGroupOffset - groupLimit))}
+                >
+                  {t("Previous")}
+                </Button>
+                <span className="min-w-10 text-center tabular-nums">
+                  {groupPage} / {groupPages}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  disabled={groupLoading || !summary.lead_group_has_more}
+                  onClick={() => void goToGroupOffset(currentGroupOffset + groupLimit)}
+                >
+                  {t("Next")}
+                </Button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </Card>
     </div>

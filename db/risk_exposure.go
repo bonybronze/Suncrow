@@ -59,6 +59,10 @@ type RiskExposureSummary struct {
 	Confirmed            RiskExposureCounts         `json:"confirmed"`
 	Leads                RiskExposureCounts         `json:"leads"`
 	LeadGroups           []RiskLeadGroup            `json:"lead_groups"`
+	LeadGroupTotal       int                        `json:"lead_group_total"`
+	LeadGroupOffset      int                        `json:"lead_group_offset"`
+	LeadGroupLimit       int                        `json:"lead_group_limit"`
+	LeadGroupHasMore     bool                       `json:"lead_group_has_more"`
 	OverdueKEV           RiskOverdueKEV             `json:"overdue_kev"`
 	ProcessedMatches     int                        `json:"processed_matches"`
 	LinkedFindingMatches int                        `json:"linked_finding_matches"`
@@ -216,8 +220,25 @@ const riskLeadScoped = `EXISTS (
       AND ($1 = 0 OR l.company_id = $1)
 )`
 
-func (s *RiskCalendarStore) RiskExposureSummary(ctx context.Context, companyID int64) (*RiskExposureSummary, error) {
-	out := &RiskExposureSummary{LeadGroups: []RiskLeadGroup{}}
+func (s *RiskCalendarStore) RiskExposureSummary(
+	ctx context.Context,
+	companyID int64,
+	leadGroupLimit, leadGroupOffset int,
+) (*RiskExposureSummary, error) {
+	if leadGroupLimit <= 0 {
+		leadGroupLimit = 10
+	}
+	if leadGroupLimit > 100 {
+		leadGroupLimit = 100
+	}
+	if leadGroupOffset < 0 {
+		leadGroupOffset = 0
+	}
+	out := &RiskExposureSummary{
+		LeadGroups:      []RiskLeadGroup{},
+		LeadGroupLimit:  leadGroupLimit,
+		LeadGroupOffset: leadGroupOffset,
+	}
 
 	if err := s.db.QueryRowContext(ctx, `
 SELECT count(DISTINCT m.cve_id), count(DISTINCT m.asset_ref_id), count(*)
@@ -237,6 +258,16 @@ WHERE l.active AND ($1 = 0 OR l.company_id = $1)`, companyID).
 		return nil, err
 	}
 
+	if err := s.db.QueryRowContext(ctx, `
+SELECT count(DISTINCT l.product_key)
+FROM risk_intel_leads l
+WHERE l.active AND ($1 = 0 OR l.company_id = $1)`, companyID).Scan(&out.LeadGroupTotal); err != nil {
+		return nil, err
+	}
+	if out.LeadGroupTotal > 0 && out.LeadGroupOffset >= out.LeadGroupTotal {
+		out.LeadGroupOffset = ((out.LeadGroupTotal - 1) / leadGroupLimit) * leadGroupLimit
+	}
+
 	groupRows, err := s.db.QueryContext(ctx, `
 SELECT l.product_key,
        COALESCE(MAX(NULLIF(l.product_name, '')), l.product_key),
@@ -254,7 +285,7 @@ JOIN risk_intel_cves c ON c.cve_id = l.cve_id
 WHERE l.active AND ($1 = 0 OR l.company_id = $1)
 GROUP BY l.product_key
 ORDER BY count(DISTINCT l.asset_ref_id) DESC, count(DISTINCT l.cve_id) DESC, l.product_key
-LIMIT 20`, companyID)
+LIMIT $2 OFFSET $3`, companyID, leadGroupLimit, out.LeadGroupOffset)
 	if err != nil {
 		return nil, err
 	}
@@ -272,6 +303,7 @@ LIMIT 20`, companyID)
 	if err := groupRows.Err(); err != nil {
 		return nil, err
 	}
+	out.LeadGroupHasMore = out.LeadGroupOffset+len(out.LeadGroups) < out.LeadGroupTotal
 
 	// Overdue KEV only counts CVEs that touch our current scope. Old CVEs stay
 	// in scope: kev_due_at in the past means overdue, never expired.
