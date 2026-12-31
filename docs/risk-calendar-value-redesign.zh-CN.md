@@ -1,6 +1,6 @@
 # 风险日历价值重做：从 CVE 情报列表到可处置暴露
 
-> 状态：Review v3 完成；P0-A / P0-B / P0-C 已落地（见下方“实施进度”），P1 工作台重做与 P2 缺口闭环待排期。  
+> 状态：Review v3 完成；P0-A / P0-B / P0-C 与 P1 首屏布局重做已落地（见下方“实施进度”），P1 剩余结果指标与 P2 缺口闭环待排期。  
 > 日期：2026-12-31。  
 > Review 基线：线上 `390d6392`，仓库 `main`。  
 > 范围：`/scan/risk-calendar`、风险匹配、风险复核与自动验证、外网资产指纹证据。  
@@ -18,7 +18,12 @@
   - **leads 明细分页：** `GET /api/scan/risk/leads?company_id=&product_key=&status=unverified|confirmed&limit=&offset=`，返回 CVE 标题/严重度/CVSS/KEV/截止日、资产名与 URL、产品、`reason`（`version_missing` / `version_conflict`）、`presence_state`、`first_seen` / `last_seen` 及 `total` / `has_more`。暴露总览的产品组可点击展开线索明细并分页加载（“下一步补版本”为 P2，本次只做提示，不显示可执行成功）。
   - **前端：** 风险日历新增“我们的暴露 / 行业动态”切换与 30/90/180/全部历史时间窗选择；主口径 KPI、日期格、图例、事件行按“已确认 / 待核实”两层展示；总览页 7 日风险日历改用同一暴露口径。
   - **测试：** `db/risk_calendar_scope_pg_test.go` 覆盖默认日历不泄漏全球 CVE、confirmed/leads 拆分、到期 KPI 拆分、行业窗口 30/90/180/全部历史差异、leads 分页与筛选；`server/risk_calendar_api_test.go` 覆盖新增参数校验。
-- **待排期：** P1 暴露组工作台重做（默认列表按暴露组聚合、高级能力收进二级面板、结果指标）；P2 `product_version_missing` 缺口闭环（缺口模板 / detector / 补全后自动重算）。线索明细中的“下一步补版本”当前仅为说明文案。
+- **P1 首屏布局重做（已实现，commit `c6caa83e`）：**
+  - **暴露工作台（默认视图）：** 顶部一行四组结果（已确认受影响 / 版本待核实 / 范围内已到期 KEV / 已处理）+ 可展开的覆盖事实；已确认受影响区显示空态或匹配明细；版本待核实按产品聚合为表格行（资产数、CVE 数、KEV 数、最高 CVSS、到期状态、已暴露天数），点开看 CVE × 资产线索（严重度、KEV、CISA 截止、首次暴露、长期未修复标记）并分页。
+  - **日历视图：** 删掉重复的两层 4 卡 KPI，改为一条紧凑指标行；月历为主列、选中日详情为右侧 360–420px 列，选中日指标并入详情卡头部；行业动态保留为日历内独立开关与 30/90/180/全部历史时间窗。
+  - **高级处置队列：** 收进第三个页签（AI 复核、规则建议、批量 POC、旧队列原样保留），`?state=...` 深链仍直达队列。
+  - **数据：** 产品组新增 `kev_cves` / `max_cvss` / `overdue_kev_cves` / `next_kev_due_at`，线索新增 `disclosed_at`；`db/risk_exposure_pg_test.go`、`db/risk_calendar_scope_pg_test.go` 同步断言。
+- **待排期：** P1 剩余结果指标（补版本后确认/排除数、关闭数）；P2 `product_version_missing` 缺口闭环（缺口模板 / detector / 补全后自动重算）。线索明细中的“下一步补版本”当前仍为说明文案。
 
 ## 0. 结论
 
