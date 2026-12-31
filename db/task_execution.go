@@ -1121,6 +1121,34 @@ FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&worker, &tunnel, &
 	return &route, nil
 }
 
+// RemoteTaskIDs returns the subset of task IDs currently assigned to a remote
+// execution worker. Tasks without a worker runner use the panel-local TaskFS.
+func (s *TaskExecutionStore) RemoteTaskIDs(ctx context.Context, taskIDs []int64) (map[int64]bool, error) {
+	out := make(map[int64]bool)
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id
+FROM tasks
+WHERE id=ANY($1::bigint[]) AND runner_id IS NOT NULL`, formatBigintArray(taskIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ActiveReservationForTask exposes the newest active reservation for callers
 // that need the worker bridge endpoints without loading the full binding.
 func (s *TaskExecutionStore) ActiveReservationForTask(

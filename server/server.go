@@ -2197,6 +2197,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		s.applyTaskMetrics(&dto, c.task, metrics[c.task.ExpID])
 		dtos = append(dtos, dto)
 	}
+	s.applyTaskWorkspaceLocations(r.Context(), dtos)
 	if paged {
 		writeJSON(w, 200, map[string]any{
 			"items": dtos, "total": total, "page": page, "page_size": pageSize, "active": active,
@@ -3310,6 +3311,9 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
+	workspaceLocations := []TaskDTO{dto}
+	s.applyTaskWorkspaceLocations(r.Context(), workspaceLocations)
+	dto = workspaceLocations[0]
 	metrics, err := s.m.PG().TaskListMetricsCtx(r.Context(), t.ExpID)
 	if err != nil {
 		log.Printf("[tasks] detail metrics query failed for %s — metrics zeroed: %v", t.ID, err)

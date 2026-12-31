@@ -2,9 +2,19 @@
 
 import * as React from "react";
 
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
-import { ArchiveIcon, BrainIcon, CheckIcon, CircleAlertIcon, CopyIcon, PauseIcon, PlayIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  BrainIcon,
+  CheckIcon,
+  CircleAlertIcon,
+  CopyIcon,
+  FolderOpenIcon,
+  PauseIcon,
+  PlayIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { BackLink } from "@/components/back-link";
@@ -42,6 +52,8 @@ import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 import { copyText } from "@/lib/utils";
+import { taskWorkspaceHref } from "@/lib/workspace";
+import { useAuth } from "@/providers/auth-provider";
 
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
@@ -244,6 +256,8 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
 function TaskDetailInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { can } = useAuth();
+  const canWorkspace = can("workspace");
   const id = searchParams.get("id") ?? "";
   const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
   const { task, paused, loaded } = state.detail;
@@ -513,6 +527,29 @@ function TaskDetailInner() {
               orientation="vertical"
               className="mx-0.5 hidden data-[orientation=vertical]:h-5 data-[orientation=vertical]:self-center sm:block"
             />
+            {canWorkspace &&
+              (task.workspace_location === "remote" ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex">
+                      <Button size="sm" variant="outline" disabled>
+                        <FolderOpenIcon data-icon="inline-start" />
+                        {t("Workspace")}
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {t("Workspace files are stored on a remote worker and cannot be browsed here.")}
+                  </TooltipContent>
+                </Tooltip>
+              ) : (
+                <Button size="sm" variant="outline" asChild title={t("Open task workspace")}>
+                  <Link href={taskWorkspaceHref(task.id)}>
+                    <FolderOpenIcon data-icon="inline-start" />
+                    {t("Workspace")}
+                  </Link>
+                </Button>
+              ))}
             {canArchive ? (
               <AlertDialog>
                 <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
@@ -579,6 +616,8 @@ function TaskDetailInner() {
             taskPaused={task?.status === "paused"}
             terminal={taskTerminal}
             pendingIntercepts={pendingSummary.agents}
+            canWorkspace={canWorkspace}
+            workspaceLocation={task?.workspace_location}
           />
         </TabsContent>
         <TabsContent value="overview" className="mt-0 flex min-h-0 flex-1 flex-col">

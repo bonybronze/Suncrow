@@ -24,6 +24,7 @@ import {
   ChevronRightIcon,
   EyeIcon,
   FolderInputIcon,
+  FolderOpenIcon,
   GripVerticalIcon,
   Loader2Icon,
   PaperclipIcon,
@@ -147,6 +148,7 @@ import type {
   TaskStatus,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { taskWorkspaceHref } from "@/lib/workspace";
 import { useAuth } from "@/providers/auth-provider";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
@@ -274,6 +276,7 @@ export default function TasksPage() {
   const companyId = useActiveCompanyID();
   const { can } = useAuth();
   const canOperate = can("operate");
+  const canWorkspace = can("workspace");
   const [activeTab, setActiveTab] = useQueryState("tab", "current", ["current", "archived"]);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [total, setTotal] = React.useState(0);
@@ -1072,6 +1075,7 @@ export default function TasksPage() {
                       onTogglePinned={toggleTaskPinned}
                       onArchive={queueTaskArchive}
                       canOperate={canOperate}
+                      canWorkspace={canWorkspace}
                       selected={selectedIds.has(task.id)}
                       onSelectedChange={toggleSelected}
                     />
@@ -1260,6 +1264,7 @@ const TaskRow = React.memo(function TaskRow({
   onTogglePinned,
   onArchive,
   canOperate,
+  canWorkspace,
   selected,
   onSelectedChange,
 }: {
@@ -1271,6 +1276,7 @@ const TaskRow = React.memo(function TaskRow({
   onTogglePinned: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
   canOperate: boolean;
+  canWorkspace: boolean;
   selected: boolean;
   onSelectedChange: (task: Task, checked: boolean) => void;
 }) {
@@ -1414,6 +1420,33 @@ const TaskRow = React.memo(function TaskRow({
               <EyeIcon />
             </Link>
           </Button>
+          {canWorkspace &&
+            (task.workspace_location === "remote" ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">
+                    <Button size="icon" variant="ghost" disabled aria-label={t("Open task workspace")}>
+                      <FolderOpenIcon />
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {t("Workspace files are stored on a remote worker and cannot be browsed here.")}
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              <Button
+                size="icon"
+                variant="ghost"
+                asChild
+                aria-label={t("Open task workspace")}
+                title={t("Open task workspace")}
+              >
+                <Link href={taskWorkspaceHref(task.id)}>
+                  <FolderOpenIcon />
+                </Link>
+              </Button>
+            ))}
           {canOperate && (
             <>
               <TaskControlButton task={task} onControl={onControl} />

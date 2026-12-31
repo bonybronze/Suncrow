@@ -23,6 +23,7 @@ export interface Task {
   goal: string;
   status: TaskStatus;
   task_mode?: TaskMode; // goal (default), coverage completion gate, or restricted finding triage
+  workspace_location?: "local" | "remote"; // where the task's working files live; absent on older payloads
   created_at: string;
   created_unix?: number; // created_at as unix seconds (run-duration calc)
   completed_at?: string; // RFC3339 finish time (done/failed); "" if unfinished
@@ -1649,16 +1650,33 @@ export interface CoverageAssetRefs {
 }
 
 // ---- Workspace file manager (workDir) ----
+export type WorkspaceLocation = "local" | "remote";
+
+// Display-only metadata the server attaches to task workspace listings so the
+// page can label task / intent directories without exposing raw IDs alone.
+export interface WorkspaceRef {
+  kind: "task" | "task_main" | "task_intent" | "task_uploads" | string;
+  id?: string;
+  title?: string;
+  state?: string;
+  location?: WorkspaceLocation | string;
+}
+export interface WorkspaceContext {
+  task?: WorkspaceRef;
+  run?: WorkspaceRef;
+}
 export interface WorkspaceEntry {
   name: string;
   path: string; // workspace-relative, forward slashes
   dir: boolean;
   size: number;
   mtime: number; // unix millis
+  ref?: WorkspaceRef;
 }
 export interface WorkspaceListing {
   path: string;
   entries: WorkspaceEntry[];
+  context?: WorkspaceContext | null;
 }
 export interface WorkspaceFile {
   path: string;

@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -11,6 +13,7 @@ import {
   CircleSlashIcon,
   CircleXIcon,
   ClockIcon,
+  FolderOpenIcon,
   HistoryIcon,
   Loader2Icon,
   PaperclipIcon,
@@ -80,6 +83,7 @@ import type {
   TokenTotal,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { taskIntentWorkspaceHref, taskMainWorkspaceHref } from "@/lib/workspace";
 
 import {
   emptyState,
@@ -295,6 +299,7 @@ function SessionItem({
   displayTitle,
   hasPending,
   unread,
+  workspaceHref,
   onClick,
   onCancel,
   controlling,
@@ -305,6 +310,7 @@ function SessionItem({
   displayTitle: string;
   hasPending?: boolean;
   unread?: number;
+  workspaceHref?: string;
   onClick: () => void;
   onCancel?: () => void;
   controlling?: boolean;
@@ -370,20 +376,35 @@ function SessionItem({
           </span>
         )}
       </button>
-      {cancellable && (
+      {(cancellable || workspaceHref) && (
         <div className="flex shrink-0 items-center gap-0.5 pr-1 opacity-100 sm:opacity-0 sm:transition-opacity sm:group-hover/session:opacity-100 sm:group-focus-within/session:opacity-100">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={onCancel}
-            disabled={controlling}
-            title={t("Delete this intent (reason required; soft or hard delete)")}
-            aria-label={t("Delete this intent (reason required; soft or hard delete)")}
-            className="text-destructive hover:text-destructive"
-          >
-            <Trash2Icon />
-          </Button>
+          {workspaceHref && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              asChild
+              title={t("Open session workspace")}
+              aria-label={t("Open session workspace")}
+            >
+              <Link href={workspaceHref}>
+                <FolderOpenIcon />
+              </Link>
+            </Button>
+          )}
+          {cancellable && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={onCancel}
+              disabled={controlling}
+              title={t("Delete this intent (reason required; soft or hard delete)")}
+              aria-label={t("Delete this intent (reason required; soft or hard delete)")}
+              className="text-destructive hover:text-destructive"
+            >
+              <Trash2Icon />
+            </Button>
+          )}
         </div>
       )}
     </div>
@@ -436,11 +457,15 @@ export function SessionsTab({
   taskPaused = false,
   terminal = false,
   pendingIntercepts,
+  canWorkspace = false,
+  workspaceLocation,
 }: {
   taskId: string;
   taskPaused?: boolean;
   terminal?: boolean;
   pendingIntercepts: InterceptPendingSummary["agents"];
+  canWorkspace?: boolean;
+  workspaceLocation?: "local" | "remote";
 }) {
   const approvalFocus = useApprovalFocus({ taskId });
   const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
@@ -1140,6 +1165,18 @@ export function SessionsTab({
     system: sessions.filter((s) => s.role === "system"),
   };
 
+  // Where a session's files live: main agent and planner share tasks/<id>/main,
+  // each worker intent has its own tasks/<id>/i<intentID>. Inherited intents and
+  // not-yet-claimed (pending) workers have no directory of their own yet.
+  const workspaceHrefFor = (s: Session): string | undefined => {
+    if (!canWorkspace || workspaceLocation === "remote") return undefined;
+    if (s.role === "mainagent" || s.role === "planner") return taskMainWorkspaceHref(taskId);
+    if (s.role === "worker" && s.intent_id && !s.inherited && s.status !== "pending") {
+      return taskIntentWorkspaceHref(taskId, s.intent_id);
+    }
+    return undefined;
+  };
+
   const active = sessions.find((s) => s.id === activeId) ?? MAIN_SESSION;
   const side = useSideQuestions(
     active.role === "mainagent"
@@ -1632,6 +1669,7 @@ export function SessionsTab({
                           displayTitle={meta?.title ?? s.title}
                           hasPending={hasPendingForSession(s)}
                           unread={store[keyForSession(s)]?.unread}
+                          workspaceHref={workspaceHrefFor(s)}
                           onClick={() => {
                             approvalFocus.close();
                             // On mobile this also collapses the list to give the height back to the transcript.

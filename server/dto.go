@@ -68,11 +68,12 @@ type TaskDTO struct {
 	SourceTaskIDs             []string           `json:"source_task_ids"`
 	ArchiveBlockedBy          string             `json:"archive_blocked_by_task_id,omitempty"`
 	CompanyIDs                []int64            `json:"company_ids"`
-	CoverageEnabled           bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
-	TaskMode                  string             `json:"task_mode"`        // goal (default) | coverage | triage
-	PlanQuietMode             bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
-	TargetGate                bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
-	BudgetTokens              int64              `json:"budget_tokens"`    // per-task override: 0=inherit, -1=unlimited, >0=cap
+	CoverageEnabled           bool               `json:"coverage_enabled"`             // asset coverage feature switch (fixed at creation)
+	TaskMode                  string             `json:"task_mode"`                    // goal (default) | coverage | triage
+	PlanQuietMode             bool               `json:"plan_quiet_mode"`              // planner quiet-mode switch (#86), editable mid-run
+	TargetGate                bool               `json:"target_gate"`                  // approval gate for asset targets, opt-in, editable mid-run
+	WorkspaceLocation         string             `json:"workspace_location,omitempty"` // local | remote; derived from the task execution binding
+	BudgetTokens              int64              `json:"budget_tokens"`                // per-task override: 0=inherit, -1=unlimited, >0=cap
 	BudgetTurns               int64              `json:"budget_turns"`
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`

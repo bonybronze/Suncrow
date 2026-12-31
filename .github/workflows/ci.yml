@@ -273,6 +273,7 @@ jobs:
       - run: npm run test:format
       - run: npm run test:asset-fingerprints
       - run: npm run test:http-href
+      - run: npm run test:workspace
       - run: npm run test:markdown
       - run: npm run build:static
 

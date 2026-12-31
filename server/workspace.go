@@ -325,6 +325,7 @@ type wsEntry struct {
 	Dir   bool   `json:"dir"`
 	Size  int64  `json:"size"`
 	MTime int64  `json:"mtime"` // unix millis
+	Ref   *wsRef `json:"ref,omitempty"`
 }
 
 // GET /api/workspace/list?path=<rel>
@@ -337,6 +338,13 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 	rel, err := wsConfinedRel(cp)
 	if err != nil {
 		writeErr(w, 400, "invalid path")
+		return
+	}
+	// A task bound to a remote execution worker keeps its working files on that
+	// worker; any local directory left behind is stale and must not be browsed
+	// as if it were live.
+	if s.wsRemoteTaskBlocked(r.Context(), rel) {
+		writeErrCode(w, http.StatusConflict, "workspace is stored on a remote worker", "workspace_remote")
 		return
 	}
 	if wsBeforeIOHook != nil {
@@ -424,7 +432,9 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		}
 		return out[i].Name < out[j].Name
 	})
-	writeJSON(w, 200, map[string]any{"path": s.wsRel(abs), "entries": out})
+	rel = s.wsRel(abs)
+	wsCtx := s.wsAnnotateListing(r.Context(), rel, out)
+	writeJSON(w, 200, map[string]any{"path": rel, "entries": out, "context": wsCtx})
 }
 
 // GET /api/workspace/read?path=<rel> — inline text for view/edit. Binary or oversize
@@ -439,6 +449,10 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 	rel, err := wsConfinedRel(cp)
 	if err != nil {
 		writeErr(w, 400, "invalid path")
+		return
+	}
+	if s.wsRemoteTaskBlocked(r.Context(), rel) {
+		writeErrCode(w, http.StatusConflict, "workspace is stored on a remote worker", "workspace_remote")
 		return
 	}
 	if wsBeforeIOHook != nil {
@@ -658,6 +672,10 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 	rel, err := wsConfinedRel(cp)
 	if err != nil {
 		writeErr(w, 400, "invalid path")
+		return
+	}
+	if s.wsRemoteTaskBlocked(r.Context(), rel) {
+		writeErrCode(w, http.StatusConflict, "workspace is stored on a remote worker", "workspace_remote")
 		return
 	}
 	if wsBeforeIOHook != nil {
