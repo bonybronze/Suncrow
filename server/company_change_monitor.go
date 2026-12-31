@@ -307,21 +307,21 @@ LIMIT 500`)
 	defer rows.Close()
 	base := notifyBaseURL(m.s.m.pg)
 	type certGroup struct {
-		companyID                                  int64
-		company, fingerprint, subject, issuer      string
-		sampleAsset                                string
-		count                                      int
-		notAfter                                   time.Time
+		companyID                             int64
+		company, fingerprint, subject, issuer string
+		sampleAsset                           string
+		count                                 int
+		notAfter                              time.Time
 	}
 	groups := map[string]*certGroup{}
 	order := []string{}
 	for rows.Next() {
 		var (
-			companyID                                     int64
-			company, assetName, fingerprint, subject      string
-			issuer                                        string
-			assetID                                       int64
-			notAfter                                      time.Time
+			companyID                                int64
+			company, assetName, fingerprint, subject string
+			issuer                                   string
+			assetID                                  int64
+			notAfter                                 time.Time
 		)
 		if err := rows.Scan(&companyID, &company, &assetID, &assetName,
 			&fingerprint, &subject, &issuer, &notAfter); err != nil {
