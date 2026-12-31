@@ -160,7 +160,7 @@ export default function SandboxPage() {
 
   if (status && status.mode !== "required") {
     return (
-      <div className="flex flex-1 flex-col gap-4">
+      <div className="flex h-full min-h-0 flex-col gap-4">
         <PageHeader title={t("Sandbox")} description={description} />
         <Alert>
           <ShieldAlertIcon />
@@ -177,7 +177,7 @@ export default function SandboxPage() {
 
   if (loading && !status) {
     return (
-      <div className="flex flex-1 flex-col gap-4">
+      <div className="flex h-full min-h-0 flex-col gap-4">
         <PageHeader title={t("Sandbox")} description={description} />
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {[0, 1, 2, 3].map((key) => (
@@ -192,8 +192,8 @@ export default function SandboxPage() {
   let content: React.ReactNode;
   if (runners.length === 0) {
     content = (
-      <Card>
-        <CardContent className="flex flex-col items-center gap-2 py-10 text-center">
+      <Card className="flex min-h-0 flex-1 flex-col">
+        <CardContent className="flex flex-1 flex-col items-center justify-center gap-2 py-10 text-center">
           <ContainerIcon className="size-8 text-muted-foreground" />
           <p className="font-medium text-sm">{t("No sandbox runners are connected")}</p>
           <p className="max-w-lg text-muted-foreground text-xs">
@@ -204,8 +204,8 @@ export default function SandboxPage() {
     );
   } else if (filteredRunners.length === 0) {
     content = (
-      <Card>
-        <CardContent className="py-8 text-center text-muted-foreground text-sm">
+      <Card className="flex min-h-0 flex-1 flex-col">
+        <CardContent className="flex flex-1 items-center justify-center py-8 text-center text-muted-foreground text-sm">
           {t("No containers match the filter.")}
         </CardContent>
       </Card>
@@ -215,7 +215,7 @@ export default function SandboxPage() {
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-4">
+    <div className="flex h-full min-h-0 flex-col gap-4">
       <PageHeader
         title={t("Sandbox")}
         description={description}
@@ -355,7 +355,7 @@ function RunnerCard({
   const containersPagination = useClientPagination(runner.containers, runner.key);
 
   return (
-    <Card>
+    <Card className="flex min-h-0 flex-1 flex-col">
       <CardHeader className="gap-2">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -429,8 +429,8 @@ function RunnerCard({
         ) : null}
       </CardHeader>
       {runner.ok ? (
-        <CardContent className="p-0">
-          <div className="scrollbar-soft max-h-[50vh] overflow-auto rounded-md border [&>[data-slot=table-container]]:overflow-visible">
+        <CardContent className="flex min-h-0 flex-1 flex-col p-0">
+          <div className="scrollbar-soft min-h-0 flex-1 overflow-auto rounded-md border [&>[data-slot=table-container]]:overflow-visible">
             <Table>
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow className="hover:bg-transparent">
