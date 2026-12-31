@@ -963,9 +963,16 @@ WHERE n.kind='local' AND w.state IN ('leased','running')`).Scan(&localActive)
 		}
 	}
 	eligible := scan.EligibleEngines(node)
-	pendingEngines, err := remoteOptimizedEnginesTx(tx, eligible, requirePinned)
+	pendingEngines, err := remoteFirstEnginesTx(tx, eligible, requirePinned)
 	if err != nil {
 		return nil, err
+	}
+	var pinnedEngines map[string]bool
+	if node.Kind == scan.NodeKindLocal && len(pendingEngines) > 0 {
+		pinnedEngines, err = pinnedEnginePackSetTx(tx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var remotes []remoteClaimNode
 	if len(pendingEngines) > 0 {
@@ -979,7 +986,7 @@ WHERE n.kind='local' AND w.state IN ('leased','running')`).Scan(&localActive)
 	for len(claims) < limit {
 		allowedEngines := pendingEngines
 		if len(pendingEngines) > 0 {
-			allowedEngines = remoteOptimizedAllowedEngines(node, health.EffectiveConcurrency, simActive, pendingEngines, remotes)
+			allowedEngines = remoteFirstAllowedEngines(node, health.EffectiveConcurrency, simActive, pendingEngines, remotes, pinnedEngines)
 		}
 		var id int64
 		err := tx.QueryRow(`
@@ -996,7 +1003,7 @@ WHERE w.state='pending'
       AND p.image_digest ~ '^sha256:[0-9a-f]{64}$'
   ))
   AND `+placement+`
-  AND (j.node_placement <> 'remote_optimized' OR w.engine = ANY($4::text[]))
+  AND (j.node_placement NOT IN ('auto','remote_optimized') OR w.engine = ANY($4::text[]))
 ORDER BY w.priority DESC, w.id
 FOR UPDATE OF w SKIP LOCKED
 LIMIT 1`, node.ID, eligible, requirePinned, allowedEngines).Scan(&id)
@@ -1097,10 +1104,11 @@ func scanNodeSupportsEngine(node *scan.Node, engine string) bool {
 	return false
 }
 
-// remoteOptimizedEnginesTx lists the distinct engines of pending jobs that
-// selected remote_optimized. An empty result means the fairness path is not
-// needed for this claim.
-func remoteOptimizedEnginesTx(tx *sql.Tx, eligible []string, requirePinned bool) ([]string, error) {
+// remoteFirstEnginesTx lists the distinct engines of pending jobs that prefer
+// online remote nodes: the default auto placement and the explicit
+// remote_optimized placement. An empty result means the remote-first path is
+// not needed for this claim.
+func remoteFirstEnginesTx(tx *sql.Tx, eligible []string, requirePinned bool) ([]string, error) {
 	rows, err := tx.Query(`
 SELECT DISTINCT w.engine
 FROM scan_work_items w
@@ -1108,7 +1116,7 @@ JOIN scan_jobs j ON j.id=w.job_id
 WHERE w.state='pending'
   AND (w.not_before IS NULL OR w.not_before <= now())
   AND j.status IN ('queued','running')
-  AND j.node_placement='remote_optimized'
+  AND j.node_placement IN ('auto','remote_optimized')
   AND ($1::text[] IS NULL OR w.engine = ANY($1::text[]))
   AND ($2::bool = false OR EXISTS (
     SELECT 1 FROM scan_engine_packs p
@@ -1129,6 +1137,29 @@ ORDER BY w.engine`, eligible, requirePinned)
 		engines = append(engines, engine)
 	}
 	return engines, rows.Err()
+}
+
+// pinnedEnginePackSetTx returns the engines with an enabled sha256-pinned
+// engine pack. A remote node cannot claim an engine without one, so the local
+// node must not defer to remote capacity for an unpinned local-development
+// pack; otherwise the work would starve on both sides.
+func pinnedEnginePackSetTx(tx *sql.Tx) (map[string]bool, error) {
+	rows, err := tx.Query(`
+SELECT DISTINCT engine FROM scan_engine_packs
+WHERE enabled AND image_digest ~ '^sha256:[0-9a-f]{64}$'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var engine string
+		if err := rows.Scan(&engine); err != nil {
+			return nil, err
+		}
+		out[engine] = true
+	}
+	return out, rows.Err()
 }
 
 func loadRemoteClaimNodes(tx *sql.Tx) ([]remoteClaimNode, error) {
@@ -1177,19 +1208,21 @@ WHERE n.kind='remote' AND n.desired_state='active' AND n.status='online' AND n.d
 	return out, rows.Err()
 }
 
-// remoteOptimizedAllowedEngines decides which remote_optimized engines the
-// claiming node may take right now. Remote nodes may run until they are one
-// slot above the least-utilised eligible peer (which keeps the fleet balanced
-// while still making progress at equal load). The local node only takes over
-// when no eligible online remote has free capacity for that engine.
-func remoteOptimizedAllowedEngines(node *scan.Node, capacity, simActive int, pendingEngines []string, remotes []remoteClaimNode) []string {
+// remoteFirstAllowedEngines decides which remote-first engines the claiming
+// node may take right now. Remote nodes may run until they are one slot above
+// the least-utilised eligible peer (which keeps the fleet balanced while still
+// making progress at equal load). The local node only takes over when no
+// eligible online remote can claim the engine: either no remote has free
+// capacity for it, or the engine pack is not pinned so remotes could not run
+// it at all.
+func remoteFirstAllowedEngines(node *scan.Node, capacity, simActive int, pendingEngines []string, remotes []remoteClaimNode, pinnedEngines map[string]bool) []string {
 	allowed := make([]string, 0, len(pendingEngines))
 	for _, engine := range pendingEngines {
 		if !scanNodeSupportsEngine(node, engine) {
 			continue
 		}
 		if node.Kind == scan.NodeKindLocal {
-			if !remoteCapacityAvailable(engine, remotes) {
+			if !pinnedEngines[engine] || !remoteCapacityAvailable(engine, remotes) {
 				allowed = append(allowed, engine)
 			}
 			continue

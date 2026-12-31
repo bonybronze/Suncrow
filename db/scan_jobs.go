@@ -70,7 +70,7 @@ func (s *ScanStore) CreateScanJob(req CreateScanJobReq) (*scan.Job, error) {
 		}
 	}
 	if req.NodePlacement == "" {
-		req.NodePlacement = scan.NodePlacementLocalOnly
+		req.NodePlacement = scan.NodePlacementAuto
 	}
 	if !scan.ValidNodePlacement(req.NodePlacement) {
 		return nil, fmt.Errorf("invalid node_placement %q", req.NodePlacement)

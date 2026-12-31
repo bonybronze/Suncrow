@@ -121,7 +121,7 @@ func (s *ScanStore) CreateScanSchedule(req CreateScanScheduleReq) (*scan.Schedul
 		return nil, errors.New("name is required and must be at most 200 bytes")
 	}
 	if req.NodePlacement == "" {
-		req.NodePlacement = scan.NodePlacementLocalOnly
+		req.NodePlacement = scan.NodePlacementAuto
 	}
 	if !scan.ValidNodePlacement(req.NodePlacement) {
 		return nil, fmt.Errorf("invalid node_placement %q", req.NodePlacement)

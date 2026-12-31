@@ -268,3 +268,77 @@ func TestRemoteOptimizedIgnoresPeersWithoutTheRequiredEngine(t *testing.T) {
 		t.Fatalf("local fallback claim = %d, %v; want remaining 2", len(localClaims), err)
 	}
 }
+
+func TestAutoPlacementPrefersRemoteNodesAndFallsBackToLocal(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	resetScanJobs(t, d)
+	store := d.Scans()
+	if err := store.EnsureBuiltinProfiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureEnginePacks(ScanEngineConfig{
+		Image:  "ghcr.io/example/suncrow-scan-engine",
+		Digest: "sha256:" + strings.Repeat("c", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureLocalScanNode(t.TempDir(), 4, nil); err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := store.ListScanNodes(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var local *scan.Node
+	for i := range nodes {
+		if nodes[i].Kind == scan.NodeKindLocal {
+			local = &nodes[i]
+			break
+		}
+	}
+	if local == nil {
+		t.Fatal("local node missing")
+	}
+	caps := `{"engines":["subfinder"],"max_concurrency":4}`
+	localInstance := fmt.Sprintf("local-auto-%d", time.Now().UnixNano())
+	local, err = store.HeartbeatScanNode(local.ID, scan.NodeHeartbeatRequest{
+		InstanceID: localInstance, Status: scan.NodeStatusOnline,
+		Capabilities: json.RawMessage(caps),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, remoteInstance := registerRemoteClaimTestNode(t, store, "remote-auto", caps)
+
+	job, err := store.CreateScanJob(CreateScanJobReq{
+		Name: "auto-remote-first", TargetSource: scan.TargetSourceManual,
+		Scope: json.RawMessage(fmt.Sprintf(`{"root_domains":["auto-rf-%d.example.com"]}`, time.Now().UnixNano())),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM scan_jobs WHERE id=$1`, job.ID) })
+	if job.NodePlacement != scan.NodePlacementAuto {
+		t.Fatalf("default node placement = %q, want %q", job.NodePlacement, scan.NodePlacementAuto)
+	}
+	if _, err := store.StartScanJob(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	queueRemoteOptimizedTestItems(t, store, job, 6)
+
+	if claims, err := store.ClaimScanWork(local, localInstance, 4); err != nil || len(claims) != 0 {
+		t.Fatalf("local node should wait while an eligible remote has capacity: %v %+v", err, claims)
+	}
+	claims, err := store.ClaimScanWork(remote, remoteInstance, 4)
+	if err != nil || len(claims) != 4 {
+		t.Fatalf("remote claim = %d, %v; want 4", len(claims), err)
+	}
+	localClaims, err := store.ClaimScanWork(local, localInstance, 4)
+	if err != nil || len(localClaims) != 2 {
+		t.Fatalf("local fallback claim = %d, %v; want remaining 2", len(localClaims), err)
+	}
+}

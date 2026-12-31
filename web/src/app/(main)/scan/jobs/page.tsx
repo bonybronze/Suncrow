@@ -888,7 +888,7 @@ function CreateScanDialog({
   const [assetPlane, setAssetPlane] = React.useState<"external" | "intranet">("external");
   const [networkScopeId, setNetworkScopeId] = React.useState("");
   const [profileId, setProfileId] = React.useState("");
-  const [placement, setPlacement] = React.useState("local_only");
+  const [placement, setPlacement] = React.useState("auto");
   const [overflow, setOverflow] = React.useState(false);
   const [excludeText, setExcludeText] = React.useState("");
   const [excludeKnown, setExcludeKnown] = React.useState(false);
@@ -953,6 +953,7 @@ function CreateScanDialog({
       setICPs("");
       setAssetPlane("external");
       setNetworkScopeId("");
+      setPlacement("auto");
       setOverflow(false);
       setExcludeText("");
       setExcludeKnown(false);

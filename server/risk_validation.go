@@ -830,7 +830,7 @@ func (s *Server) dispatchRiskValidationJobs(ctx context.Context, cfg riskReviewC
 			CompanyID: group.companyID, AssetPlane: scan.AssetPlaneExternal,
 			ProfileID: profileID, Name: riskPOCJobName(group.templates, assetLabel), TargetSource: scan.TargetSourceRiskMatch,
 			Scope: scopeRaw, TargetSourceRef: refRaw, Options: optionsRaw,
-			NodePlacement: scan.NodePlacementLocalOnly,
+			NodePlacement: scan.NodePlacementAuto,
 		})
 		if err != nil {
 			s.failRiskValidationJobs(ctx, store, jobIDs, "job_create_failed", err.Error())

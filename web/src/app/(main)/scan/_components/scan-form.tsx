@@ -24,18 +24,22 @@ const PLACEMENTS = [
     label: "Local node only",
     description: "Runs only on this machine's built-in node.",
     icon: ServerIcon,
+    legacy: false,
   },
   {
     value: "local_first",
     label: "Local first",
     description: "Prefers this machine; other online nodes can take over when it is busy.",
     icon: CpuIcon,
+    legacy: false,
   },
   {
     value: "auto",
     label: "Any online node",
-    description: "Lets the scheduler pick any online node.",
+    description:
+      "Prefers online remote nodes and balances work by available capacity, falling back to the local node when remote nodes are full.",
     icon: NetworkIcon,
+    legacy: false,
   },
   {
     value: "remote_optimized",
@@ -43,12 +47,14 @@ const PLACEMENTS = [
     description:
       "Prefers online remote nodes and balances work by available capacity, falling back to the local node when remote nodes are full.",
     icon: WorkflowIcon,
+    legacy: true,
   },
 ] as const satisfies readonly {
   value: Placement;
   label: string;
   description: string;
   icon: typeof ServerIcon;
+  legacy?: boolean;
 }[];
 
 export function ScanFormSection({
@@ -408,7 +414,7 @@ export function ScanPlacementSelect({
           </span>
         </SelectTrigger>
         <SelectContent>
-          {PLACEMENTS.map((placement) => {
+          {PLACEMENTS.filter((placement) => !placement.legacy).map((placement) => {
             const Icon = placement.icon;
             return (
               <SelectItem

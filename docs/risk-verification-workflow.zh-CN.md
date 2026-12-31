@@ -188,7 +188,7 @@ sweep:
 - 节点改动：`cmd/suncrow-scan-node` 的 nuclei 参数组装支持 `template_ids → -id`（`splitTemplateList`，与 `templates` 同风格），并补单测。
 - Scope 只装一个目标：match 资产解析出的主机（与 `riskReviewHost` 同源）。有资产 URL 时用 `{urls:[asset_url]}`；没有资产 URL 时按资产 IP + 端口构造唯一 URL（端口未知按 80、`443/8443` 用 `https`），保证 `input=http_url` 的 stage 能生成工作项；写 `company_id`。
 - `asset_plane='external'`（R14）；`target_source='risk_match'`（迁移 `DROP CONSTRAINT IF EXISTS scan_jobs_target_source_check` 后重建，加入 `'risk_match'`，并加进 `scan.ValidTargetSource`）；`target_source_ref={match_id, asset_ref_id, cve_id, match_ids, template_ids}`。
-- 节点放置沿用默认 `local_only`。
+- 节点放置使用 `auto`：有在线可用远程节点时优先远程（按可用容量均衡），远程都满或不可用时回退本地节点。
 - 同一 match 任意时刻最多 1 个活动 validation job（部分唯一索引）。
 
 ### 7.3 状态机、派发、回收、取消

@@ -1057,7 +1057,7 @@ function ScheduleDialog({
   const [monthDay, setMonthDay] = React.useState("1");
   const [customCron, setCustomCron] = React.useState("0 2 * * *");
   const [timezone, setTimezone] = React.useState("Asia/Shanghai");
-  const [placement, setPlacement] = React.useState("local_only");
+  const [placement, setPlacement] = React.useState("auto");
   const [overflow, setOverflow] = React.useState(false);
   const [grace, setGrace] = React.useState("3600");
   const [missed, setMissed] = React.useState("skip");
@@ -1143,7 +1143,7 @@ function ScheduleDialog({
       setMonthDay("1");
       setCustomCron("0 2 * * *");
       setTimezone(defaultTimezone);
-      setPlacement("local_only");
+      setPlacement("auto");
       setOverflow(false);
       setGrace("3600");
       setMissed("skip");
