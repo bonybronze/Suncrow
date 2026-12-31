@@ -141,6 +141,19 @@ VALUES ($1,$2,$3,$4,'detect_only','["http_fingerprint"]'::jsonb)
 RETURNING id`, matchID, src, companyID, suggestionID).Scan(&requestID); err != nil {
 		t.Fatal(err)
 	}
+	var leadID, resolutionEventID int64
+	if err := d.QueryRow(`
+INSERT INTO risk_intel_leads(cve_id, asset_ref_id, company_id, product_key, vendor, product_name)
+VALUES ($1,$2,$3,'merge-test-rebind','Synthetic','Gateway')
+RETURNING id`, cveID, src, companyID).Scan(&leadID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`
+INSERT INTO risk_version_resolution_events(cve_id, asset_ref_id, company_id, product_key, outcome)
+VALUES ($1,$2,$3,'merge-test-rebind','still_unverified')
+RETURNING id`, cveID, src, companyID).Scan(&resolutionEventID); err != nil {
+		t.Fatal(err)
+	}
 
 	report, err := d.AssetPlanes().Merge(ctx, AssetPlaneIntranet, scope, AssetMergeRequest{
 		SourceRefID: src, TargetRefID: tgt, Reason: "verify risk review rows follow the asset merge",
@@ -163,6 +176,16 @@ RETURNING id`, matchID, src, companyID, suggestionID).Scan(&requestID); err != n
 	}
 	if gotMatchRef != tgt || gotSuggestionRef != tgt || gotRequestRef != tgt {
 		t.Fatalf("merged refs match=%d suggestion=%d request=%d want=%d", gotMatchRef, gotSuggestionRef, gotRequestRef, tgt)
+	}
+	var gotLeadRef, gotResolutionEventRef int64
+	if err := d.QueryRow(`SELECT asset_ref_id FROM risk_intel_leads WHERE id=$1`, leadID).Scan(&gotLeadRef); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT asset_ref_id FROM risk_version_resolution_events WHERE id=$1`, resolutionEventID).Scan(&gotResolutionEventRef); err != nil {
+		t.Fatal(err)
+	}
+	if gotLeadRef != tgt || gotResolutionEventRef != tgt {
+		t.Fatalf("merged refs lead=%d resolution_event=%d want=%d", gotLeadRef, gotResolutionEventRef, tgt)
 	}
 }
 

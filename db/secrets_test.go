@@ -60,21 +60,23 @@ func TestSecretBoxCrypto(t *testing.T) {
 type secretRows struct{ llm, mcp, cred, ch, task int64 }
 
 var plainSecrets = []string{"sk-plain-llm", "mcp-plain-tok", "plain-pass", "hook-plain-secret", "llmproxy-plain-pass",
-	"brave-plain", "tavily-plain", "keenable-plain", "wsproxy-plain-pass", "gproxy-plain-pass", "maxmind-plain-key"}
+	"brave-plain", "tavily-plain", "keenable-plain", "wsproxy-plain-pass", "gproxy-plain-pass", "maxmind-plain-key",
+	"imap-plain-pass"}
 
 // secretSettingValues are the secret settings written by the fixture.
 var secretSettingValues = map[string]string{
-	"brave_search_api_key":      "brave-plain",
-	"tavily_search_api_key":     "tavily-plain",
-	"keenable_search_api_key":   "keenable-plain",
-	"web_search_proxy":          "socks5://u:wsproxy-plain-pass@ws.example:1080",
-	"global_proxy":              "http://u:gproxy-plain-pass@gp.example:3128",
-	"geoip_maxmind_license_key": "maxmind-plain-key",
+	"brave_search_api_key":       "brave-plain",
+	"tavily_search_api_key":      "tavily-plain",
+	"keenable_search_api_key":    "keenable-plain",
+	"web_search_proxy":           "socks5://u:wsproxy-plain-pass@ws.example:1080",
+	"global_proxy":               "http://u:gproxy-plain-pass@gp.example:3128",
+	"geoip_maxmind_license_key":  "maxmind-plain-key",
+	"test_mailbox_imap_password": "imap-plain-pass",
 }
 
 const llmProxyPlain = "http://u:llmproxy-plain-pass@llm-proxy.example:3128"
 
-const deleteSecretSettings = `DELETE FROM settings WHERE key IN ('brave_search_api_key','tavily_search_api_key','keenable_search_api_key','web_search_proxy','global_proxy','geoip_maxmind_license_key')`
+const deleteSecretSettings = `DELETE FROM settings WHERE key IN ('brave_search_api_key','tavily_search_api_key','keenable_search_api_key','web_search_proxy','global_proxy','geoip_maxmind_license_key','test_mailbox_imap_password')`
 
 // secretFixture writes one secret to each location, through the db API or, for
 // a legacy database, as raw plaintext SQL.
