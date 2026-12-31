@@ -644,7 +644,7 @@ export default function RiskCalendarPage() {
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {t("Our exposure")}
+                {t("Company risk")}
               </button>
               <button
                 type="button"
