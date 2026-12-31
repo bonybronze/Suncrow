@@ -158,8 +158,8 @@ WHERE d.lifecycle='active'
   AND ($12::bigint = 0 OR d.resource_ref_id=$12::bigint)
   AND ($4='' OR COALESCE(d.facets->>'plane','')=$4)
   AND ($5='' OR COALESCE(d.facets->>'asset_kind','')=$5)
-  AND ($6='' OR COALESCE(d.facets->>'severity','')=$6)
-  AND ($7='' OR COALESCE(d.facets->>'status','')=$7 OR COALESCE(d.facets->>'lifecycle_status','')=$7)
+  AND ($6='' OR lower(COALESCE(d.facets->>'severity',''))=$6)
+  AND ($7='' OR lower(COALESCE(d.facets->>'status',''))=$7 OR lower(COALESCE(d.facets->>'lifecycle_status',''))=$7)
 ORDER BY
   (d.resource_ref_id::text=$2) DESC,
   (EXISTS (SELECT 1 FROM unnest(d.normalized_identifiers) ident WHERE ident=$8)) DESC,
@@ -231,11 +231,11 @@ func viewMatchesFilters(view *effectiveMentionView, plane, assetKind, severity, 
 	if assetKind != "" && fmt.Sprint(view.Facets["asset_kind"]) != assetKind {
 		return false
 	}
-	if severity != "" && fmt.Sprint(view.Facets["severity"]) != severity {
+	if severity != "" && strings.ToLower(fmt.Sprint(view.Facets["severity"])) != severity {
 		return false
 	}
 	if status != "" {
-		s1, s2 := fmt.Sprint(view.Facets["status"]), fmt.Sprint(view.Facets["lifecycle_status"])
+		s1, s2 := strings.ToLower(fmt.Sprint(view.Facets["status"])), strings.ToLower(fmt.Sprint(view.Facets["lifecycle_status"]))
 		if s1 != status && s2 != status {
 			return false
 		}

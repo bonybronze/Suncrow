@@ -473,8 +473,31 @@ function mockMentionCatalog(): MentionCatalog {
         icon_key: "shield-alert",
         allowed_contexts: MOCK_MENTION_CONTEXTS,
         filters: [
-          { key: "severity", label_key: "mention.filter.finding.severity" },
-          { key: "status", label_key: "mention.filter.finding.status" },
+          {
+            key: "severity",
+            label_key: "mention.filter.finding.severity",
+            options: [
+              { value: "critical", label_key: "Critical" },
+              { value: "high", label_key: "High" },
+              { value: "medium", label_key: "Medium" },
+              { value: "low", label_key: "Low" },
+            ],
+          },
+          {
+            key: "status",
+            label_key: "mention.filter.finding.status",
+            options: [
+              { value: "pending", label_key: "Pending" },
+              { value: "in_progress", label_key: "In progress" },
+              { value: "confirmed", label_key: "Confirmed" },
+              { value: "resolved", label_key: "Resolved" },
+              { value: "fixed", label_key: "Fixed" },
+              { value: "false_positive", label_key: "False positive" },
+              { value: "ignored", label_key: "Ignored" },
+              { value: "duplicate", label_key: "Duplicate" },
+              { value: "risk_accepted", label_key: "Risk accepted" },
+            ],
+          },
         ],
       },
       {

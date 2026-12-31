@@ -1043,7 +1043,10 @@ function ComposerEditor({
                 {selectedKinds.length
                   ? t("Searching {kinds}", {
                       kinds: selectedKinds
-                        .map((kind) => catalog.kinds.find((item) => item.entity_kind === kind)?.entity_kind ?? kind)
+                        .map((kind) => {
+                          const descriptor = catalog.kinds.find((item) => item.entity_kind === kind);
+                          return descriptor ? t(descriptor.label_key) : kind;
+                        })
                         .join(", "),
                     })
                   : t("Search all reference kinds")}

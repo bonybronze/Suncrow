@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -333,6 +334,32 @@ func TestChatMentionCatalogLegacyRouteAndSearchErrors(t *testing.T) {
 	for _, kind := range descriptors.Kinds {
 		if kind.EntityKind == db.EntityKindAsset && (len(kind.Filters) != 2 || kind.IconKey == "") {
 			t.Fatalf("asset descriptor = %+v", kind)
+		}
+		if kind.EntityKind != db.EntityKindFinding {
+			continue
+		}
+		if len(kind.Filters) != 2 {
+			t.Fatalf("finding descriptor = %+v", kind)
+		}
+		wantOptions := map[string][]string{
+			"severity": {db.SeverityCritical, db.SeverityHigh, db.SeverityMedium, db.SeverityLow},
+			"status": {
+				db.FindingPending, db.FindingInProgress, db.FindingConfirmed, db.FindingResolved,
+				db.FindingFixed, db.FindingFalsePositive, db.FindingIgnored, db.FindingDuplicate,
+				db.FindingRiskAccepted,
+			},
+		}
+		for _, filter := range kind.Filters {
+			values := make([]string, 0, len(filter.Options))
+			for _, option := range filter.Options {
+				if option.LabelKey == "" {
+					t.Fatalf("finding filter %q option %q has no label key", filter.Key, option.Value)
+				}
+				values = append(values, option.Value)
+			}
+			if want := wantOptions[filter.Key]; filter.LabelKey == "" || !slices.Equal(values, want) {
+				t.Fatalf("finding filter %q = label %q options %v, want %v", filter.Key, filter.LabelKey, values, want)
+			}
 		}
 	}
 

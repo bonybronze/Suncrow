@@ -219,8 +219,31 @@ func MentionCatalogDescriptors() MentionCatalog {
 				IconKey:         "shield-alert",
 				AllowedContexts: contexts,
 				Filters: []MentionFilterDescriptor{
-					{Key: "severity", LabelKey: "mention.filter.finding.severity"},
-					{Key: "status", LabelKey: "mention.filter.finding.status"},
+					{
+						Key:      "severity",
+						LabelKey: "mention.filter.finding.severity",
+						Options: []MentionFilterOption{
+							{Value: SeverityCritical, LabelKey: "Critical"},
+							{Value: SeverityHigh, LabelKey: "High"},
+							{Value: SeverityMedium, LabelKey: "Medium"},
+							{Value: SeverityLow, LabelKey: "Low"},
+						},
+					},
+					{
+						Key:      "status",
+						LabelKey: "mention.filter.finding.status",
+						Options: []MentionFilterOption{
+							{Value: FindingPending, LabelKey: "Pending"},
+							{Value: FindingInProgress, LabelKey: "In progress"},
+							{Value: FindingConfirmed, LabelKey: "Confirmed"},
+							{Value: FindingResolved, LabelKey: "Resolved"},
+							{Value: FindingFixed, LabelKey: "Fixed"},
+							{Value: FindingFalsePositive, LabelKey: "False positive"},
+							{Value: FindingIgnored, LabelKey: "Ignored"},
+							{Value: FindingDuplicate, LabelKey: "Duplicate"},
+							{Value: FindingRiskAccepted, LabelKey: "Risk accepted"},
+						},
+					},
 				},
 			},
 			{

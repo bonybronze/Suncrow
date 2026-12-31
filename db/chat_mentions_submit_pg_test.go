@@ -538,6 +538,50 @@ WHERE message_uid=$1 AND mention_id='m1'`, unavailableMessage.MessageUID); err !
 	if err != nil || len(limited.Items) != 1 || !limited.HasMore || limited.Items[0].SourceRef.ResourceRefID != scopedRef {
 		t.Fatalf("context-scoped limited search = %+v %v", limited, err)
 	}
+
+	// Finding severity and status filters return only rows that match both facets.
+	filterMarker := fmt.Sprintf("mention-filter-%d", stamp)
+	insertFilterFinding := func(severity, status, label string) int64 {
+		t.Helper()
+		return int64FromQuery(t, d, `
+INSERT INTO findings(vulnclass,name,severity,summary,status)
+VALUES('filter',$1,$2,'filter summary',$3) RETURNING id`,
+			filterMarker+" "+label, severity, status)
+	}
+	lowPendingID := insertFilterFinding("low", "pending", "low pending")
+	highConfirmedID := insertFilterFinding("high", "confirmed", "high confirmed")
+	mediumResolvedID := insertFilterFinding("medium", "resolved", "medium resolved")
+	mixedCaseID := insertFilterFinding("High", "Confirmed", "mixed case")
+	assertFindingFilter := func(label string, params MentionSearchParams, wantIDs ...int64) {
+		t.Helper()
+		params.Query = filterMarker
+		params.Kinds = []string{EntityKindFinding}
+		params.Limit = 50
+		res, err := d.SearchMentions(ctx, params)
+		if err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		got := map[int64]bool{}
+		for _, item := range res.Items {
+			got[item.SourceRef.ResourceRefID] = true
+		}
+		if len(got) != len(wantIDs) {
+			t.Fatalf("%s: got %d findings %v, want %d", label, len(got), got, len(wantIDs))
+		}
+		for _, id := range wantIDs {
+			ref := mentionRefFor(t, d, "resource_ref_findings", "finding_id", id)
+			if !got[ref] {
+				t.Fatalf("%s: missing finding %d (ref %d) in %v", label, id, ref, got)
+			}
+		}
+	}
+	assertFindingFilter("severity+status", MentionSearchParams{Severity: "low", Status: "pending"}, lowPendingID)
+	assertFindingFilter("severity only", MentionSearchParams{Severity: "medium"}, mediumResolvedID)
+	assertFindingFilter("status only", MentionSearchParams{Status: "resolved"}, mediumResolvedID)
+	assertFindingFilter("case-insensitive facets", MentionSearchParams{Severity: "HIGH", Status: "CONFIRMED"},
+		highConfirmedID, mixedCaseID)
+	assertFindingFilter("no match", MentionSearchParams{Severity: "critical", Status: "pending"})
+
 	if _, err := d.SearchMentions(ctx, MentionSearchParams{Query: strings.Repeat("x", MaxMentionQueryRunes+1)}); err == nil {
 		t.Fatal("overlong search query was accepted")
 	}

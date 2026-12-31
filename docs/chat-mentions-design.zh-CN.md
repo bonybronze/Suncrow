@@ -149,12 +149,12 @@
 GET /api/mentions/catalog
 ```
 
-返回 `{ "schema_version": 2, "kinds": [...] }`。每个 kind 包含 `entity_kind`、`label_key`、`icon_key`、`allowed_contexts`、`filters`。当前返回顺序为 `asset`、`finding`、`company`；上下文为 `chat / draft_chat / task_chat / worker / side_question`。
+返回 `{ "schema_version": 2, "kinds": [...] }`。每个 kind 包含 `entity_kind`、`label_key`、`icon_key`、`allowed_contexts`、`filters`。当前返回顺序为 `asset`、`finding`、`company`；上下文为 `chat / draft_chat / task_chat / worker / side_question`。`finding` 的两个过滤项自带固定枚举选项：`severity` 为 `critical / high / medium / low`，`status` 为 `pending / in_progress / confirmed / resolved / fixed / false_positive / ignored / duplicate / risk_accepted`；选项 `label_key` 复用界面已有的严重等级与状态文案。
 
 #### 候选搜索
 
 ```http
-GET /api/mentions?q=...&kinds=finding&kinds=company&plane=external&asset_kind=root_domain&severity=high&status=open&limit=20
+GET /api/mentions?q=...&kinds=finding&kinds=company&plane=external&asset_kind=root_domain&severity=high&status=confirmed&limit=20
 ```
 
 - `q` 按 Unicode 码点计，上限 200；超过返回 `mention.error.query_too_long`。
