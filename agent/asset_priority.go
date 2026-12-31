@@ -922,7 +922,7 @@ func scorePriorityEntryLegacy(
 			"severity":     candidate.Severity,
 			"state":        candidate.State,
 			"category":     candidate.Category,
-			"created_at":   candidate.CreatedAt,
+			"created_at":   candidate.CreatedAt.UTC(),
 		})
 	}
 	riskEvidence := make([]map[string]any, 0)
@@ -1163,7 +1163,7 @@ func setPriorityExposure(components map[string]any, rating int, applicable bool,
 	components["exposure"] = map[string]any{
 		"weight": 25, "rating": value, "normalized": normalized,
 		"scale_max": assetPriorityExposureMaxRating, "applicable": applicable,
-		"reason": reason, "observed_at": observedAt,
+		"reason": reason, "observed_at": observedAt.UTC(),
 	}
 }
 
@@ -1480,7 +1480,7 @@ func scorePriorityEntry(
 			"severity":     candidate.Severity,
 			"state":        candidate.State,
 			"category":     candidate.Category,
-			"created_at":   candidate.CreatedAt,
+			"created_at":   candidate.CreatedAt.UTC(),
 		})
 	}
 	riskEvidence := make([]map[string]any, 0)
@@ -3601,7 +3601,7 @@ func priorityRiskEvidence(signal db.AssetPriorityRiskSignal, match priorityRiskM
 		"matched_source":       match.ObservedSource,
 		"matched_observed_ver": match.ObservedVersion,
 		"matched_risk_version": match.RiskVersion,
-		"intel_updated_at":     signal.UpdatedAt,
+		"intel_updated_at":     signal.UpdatedAt.UTC(),
 		"disposition":          "supporting_threat_signal_not_confirmed_vulnerability",
 	}
 }
@@ -3681,7 +3681,7 @@ func applyPriorityBusinessImpact(candidate *priorityEntryCandidate, annotations 
 		impact["normalized"] = clampPriorityRatio(float64(annotation.Rating-1) / 4)
 		impact["applicable"] = true
 		impact["rationale"] = annotation.Rationale
-		impact["updated_at"] = annotation.UpdatedAt
+		impact["updated_at"] = annotation.UpdatedAt.UTC()
 		impact["updated_by"] = annotation.ActorName
 		candidate.MissingProfile = removePriorityValue(candidate.MissingProfile, "business_impact")
 		candidate.SelectionReason += fmt.Sprintf(" Operator-rated business impact is %d/5.", annotation.Rating)

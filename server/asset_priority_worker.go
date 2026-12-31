@@ -11,13 +11,15 @@ import (
 	"time"
 
 	"github.com/LCUstiEcho/suncrow/agent"
+	"github.com/LCUstiEcho/suncrow/db"
 )
 
 const (
-	assetPriorityWorkerDelay = 15 * time.Second
-	assetPriorityWorkerTick  = 15 * time.Second
-	assetPriorityWorkerBatch = 25
-	assetPriorityWorkerLease = 5 * time.Minute
+	assetPriorityWorkerDelay          = 15 * time.Second
+	assetPriorityWorkerTick           = 15 * time.Second
+	assetPriorityWorkerBatch          = 25
+	assetPriorityWorkerLease          = 5 * time.Minute
+	assetPriorityHistoryPruneInterval = 24 * time.Hour
 )
 
 // runAssetPriorityRecomputeWorker drains the durable evidence-change queue.
@@ -57,6 +59,7 @@ func (s *Server) runAssetPriorityRecomputeWorker(ctx context.Context) {
 	s.recomputeAssetPriorityQueue(ctx)
 	s.runAssetPriorityCalibrationOnce(ctx)
 	nextCalibration := time.Now().Add(6 * time.Hour)
+	nextHistoryPrune := time.Now()
 	ticker := time.NewTicker(assetPriorityWorkerTick)
 	defer ticker.Stop()
 	for {
@@ -69,7 +72,31 @@ func (s *Server) runAssetPriorityRecomputeWorker(ctx context.Context) {
 				s.runAssetPriorityCalibrationOnce(ctx)
 				nextCalibration = time.Now().Add(6 * time.Hour)
 			}
+			if time.Now().After(nextHistoryPrune) {
+				s.pruneAssetPriorityHistoryOnce(ctx)
+				nextHistoryPrune = time.Now().Add(assetPriorityHistoryPruneInterval)
+			}
 		}
+	}
+}
+
+// pruneAssetPriorityHistoryOnce bounds the append-only score history table.
+// Snapshots beyond the retention window are deleted in batches; the newest
+// rows per score stay available to the history API.
+func (s *Server) pruneAssetPriorityHistoryOnce(ctx context.Context) {
+	as := s.assetStore()
+	if as == nil {
+		return
+	}
+	pruned, err := as.PruneAssetEntryScoreHistory(ctx, db.AssetEntryScoreHistoryRetentionPerScore, 5000)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("[asset-priority] history retention: %v", err)
+		}
+		return
+	}
+	if pruned > 0 {
+		log.Printf("[asset-priority] pruned %d score history snapshot(s) beyond %d per score", pruned, db.AssetEntryScoreHistoryRetentionPerScore)
 	}
 }
 

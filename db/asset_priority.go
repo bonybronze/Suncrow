@@ -40,6 +40,7 @@ func (s *AssetStore) UpsertAssetEntryScore(input AssetEntryScoreInput) (int64, e
 	if err != nil {
 		return 0, err
 	}
+	comparisonComponents := priorityComponentsForComparison(components)
 	reasons, err := json.Marshal(input.Reasons)
 	if err != nil {
 		return 0, err
@@ -104,7 +105,7 @@ SELECT score_id,
         OR confidence IS DISTINCT FROM $4::double precision
         OR profile_completeness IS DISTINCT FROM $5::double precision
         OR profile_status IS DISTINCT FROM $6
-        OR components_json IS DISTINCT FROM $7::jsonb
+        OR (components_json #- '{confidence,factors,freshness,age_hours}') IS DISTINCT FROM $7::jsonb
         OR reasons_json IS DISTINCT FROM $8::jsonb
         OR missing_data_json IS DISTINCT FROM $9::jsonb
         OR model_version IS DISTINCT FROM $10
@@ -114,7 +115,7 @@ SELECT score_id,
 FROM asset_entry_scores
 WHERE asset_ref_id=$1 AND entry_kind=$14 AND entry_key=$15
 FOR UPDATE`, assetRefID, input.PriorityScore, input.PriorityBand, input.Confidence,
-		input.ProfileCompleteness, input.ProfileStatus, string(components), string(reasons),
+		input.ProfileCompleteness, input.ProfileStatus, string(comparisonComponents), string(reasons),
 		string(missing), input.ModelVersion, input.ProfileModelVersion, input.EvidenceUpdatedAt,
 		input.ScoreBasis, input.EntryKind, input.EntryKey).Scan(&scoreID, &businessChanged)
 	if errors.Is(err, sql.ErrNoRows) {
