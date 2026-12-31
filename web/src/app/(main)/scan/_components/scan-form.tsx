@@ -35,7 +35,7 @@ const PLACEMENTS = [
   },
   {
     value: "auto",
-    label: "Any online node",
+    label: "Remote nodes first",
     description:
       "Prefers online remote nodes and balances work by available capacity, falling back to the local node when remote nodes are full.",
     icon: NetworkIcon,
