@@ -239,6 +239,34 @@ Once these hold, the worker tool list includes `mcp__browser__*` and the
 Frontend/DOM pack recommends `web-xss-review`. Outside required mode the private
 browser MCP can be used instead of the shared browser.
 
+#### Shared browser acceptance check (required mode)
+
+Run these checks on a deployment that has completed the four steps above. The
+code-level regressions live in `server/mcp_dial_guard_test.go`; this checklist is
+the operator-level E2E sign-off.
+
+- **No opt-in, no browser:** without `-shared-browser` /
+  `SUNCROW_SHARED_BROWSER=true`, or with the `browser` MCP disabled or not visible
+  to `worker`, the worker tool list has no `mcp__browser__*`, and the panel
+  container has no private `playwright-mcp` process (`pgrep -af playwright-mcp`
+  returns nothing).
+- **Enabled path works:** with the flag on, `browser` enabled, visible to `worker`
+  and `browser_navigate` / `browser_snapshot` whitelisted, the worker tool list
+  includes `mcp__browser__*`; a worker intent can navigate to an in-scope target and
+  save a snapshot as evidence. The Agent editor then recommends `web-xss-review`
+  for the Frontend/DOM pack instead of reporting it as blocked.
+- **Fail-closed on shared failure:** if the shared browser cannot be prepared
+  (`Ensure` / `IssueMCPEndpoint` fails), the `browser` MCP is skipped rather than
+  falling back to a private stdio `playwright-mcp`, and no browser tools are
+  injected.
+- **Target gate holds:** navigating to a host outside the task's operator-approved
+  scope is refused, and the error states that target-gate approval alone does not
+  grant worker egress.
+- **Worker image unchanged:** `Dockerfile.worker` still contains no Chromium or
+  Playwright; the browser is the panel-hosted shared browser, not a task-container
+  browser. Full subresource network isolation still requires running the shared
+  browser behind `egress-guard` in `EGRESS_MODE=enforce`.
+
 ## Security Hardening Notes
 
 ### Worker cleanup after execution errors

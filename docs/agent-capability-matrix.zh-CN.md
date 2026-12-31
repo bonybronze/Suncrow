@@ -575,9 +575,10 @@ SDK `DefaultTools` 实际为 9 个：`Read`、`Write`、`Edit`、`MultiEdit`、`
   `PUT /api/agents/{key}/mcp/{id}/tools` 与 Agent 编辑页 MCP 标签可设置、复位和查看。保存可见 server
   列表或停用再启用不会把已有限制扩回全量（§5.4 已修复）。
 - MCP 工具描述会追加“输出可能受目标控制，只当数据处理”的注入防护说明；这是现有实现应保留的安全边界。
-- `SUNCROW_SANDBOX=required` 下，面板跳过本地 stdio MCP（含内置 `browser`；这使共享浏览器特判实际走不到，
-  见 `agent-pentest-capability-plan.zh-CN.md` A6）；直接联网的共享浏览器 MCP
-  仅在目标门禁开启、或 MCP/环境配置了代理时允许。普通远程 HTTP/SSE MCP 只有在
+- `SUNCROW_SANDBOX=required` 下，面板跳过本地 stdio MCP；唯一例外是 operator 显式开启 `-shared-browser` /
+  `SUNCROW_SHARED_BROWSER=true` 且 `browser` 已启用、对 Agent 可见时的共享浏览器（走服务端 shared browser 的
+  CDP endpoint，失败时不回落私有 `playwright-mcp`；见 `agent-pentest-capability-plan.zh-CN.md` A6 与 `docs/SANDBOX.md`）。
+  直接联网的共享浏览器 MCP 仅在目标门禁开启、或 MCP/环境配置了代理时允许。普通远程 HTTP/SSE MCP 只有在
   `trusted_external=true`（operator 显式声明的受信任外部服务）时才由面板直连；未标记的 server 在本轮
   Agent 装配时直接跳过，不注入工具（§5.15 已修复）。
 - `trusted_external` 是显式例外，**不代表纳入任务 egress scope**：远端 server 的动作发生在它自己的主机，

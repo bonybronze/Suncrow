@@ -35,7 +35,8 @@ English: [Documentation index](README.md)
 | --- | --- | --- |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 组件架构图与代码级地图：资产/探索图、包职责、执行流程与信任边界。 | 参考 |
 | [`agent-capability-matrix.zh-CN.md`](agent-capability-matrix.zh-CN.md) | Agent 角色、默认有效工具、Skills/MCP 注入、finding 等级能力与优化优先级。 | 参考 |
-| [`agent-pentest-capability-plan.zh-CN.md`](agent-pentest-capability-plan.zh-CN.md) | Agent 渗透能力优化总方案（全员）：Planner 扫描档位路由、扫描候选/流量信号交接、Skill 推荐包、认证态、浏览器、retester 证据缺口。 | 设计 / 待评审 |
+| [`agent-pentest-capability-plan.zh-CN.md`](agent-pentest-capability-plan.zh-CN.md) | Agent 渗透能力优化总方案（全员）：Planner 扫描档位路由、扫描候选/流量信号交接、Skill 推荐包、认证态、浏览器、retester 证据缺口。 | 已落地（A5 度量后不立项、A8 维持默认；A6 E2E 待部署验收） |
+| [`agent-session-reuse-and-concurrency-measurement.zh-CN.md`](agent-session-reuse-and-concurrency-measurement.zh-CN.md) | Agent 认证态复用（A5）与并发吞吐（A8）度量报告：样本、结论与复现口径。 | 参考 / 度量报告 |
 | [`agent-test-mailbox-design.zh-CN.md`](agent-test-mailbox-design.zh-CN.md) | Agent 测试邮箱（多 provider 一次性邮箱）：服务端 host tool + 自有域 catch-all/IMAP、DropMail、Guerrilla Mail、Maildrop，创建时失败自动回退，用于注册验证、找回密码、邀请、邮箱 OTP 等收信流程。 | 已落地 |
 | [`ai-guardrails.zh-CN.md`](ai-guardrails.zh-CN.md) | 确定性 AI 护栏、规则优先级、目标门禁、审批与加固基线。 | 指南 / 参考 |
 | [`ai-guardrail-auto-tuning.zh-CN.md`](ai-guardrail-auto-tuning.zh-CN.md) | AI 护栏自动优化机制：审批统计、噪声识别、规则收窄建议与迭代路线。 | 设计 / 路线图 |
@@ -70,7 +71,7 @@ English: [Documentation index](README.md)
 | 文档 | 内容 | 状态 |
 | --- | --- | --- |
 | [`scan-plane-roadmap.zh-CN.md`](scan-plane-roadmap.zh-CN.md) | 原生扫描面架构、里程碑、当前状态与剩余工作。 | 路线图 / 参考 |
-| [`scan-candidate-worker-handoff-design.zh-CN.md`](scan-candidate-worker-handoff-design.zh-CN.md) | 扫描候选到 Worker 验证的证据交接：候选随 intent 下发、列表计数修复、结果回写与截图交接。 | 设计 / 待评审 |
+| [`scan-candidate-worker-handoff-design.zh-CN.md`](scan-candidate-worker-handoff-design.zh-CN.md) | 扫描候选到 Worker 验证的证据交接：候选随 intent 下发、列表计数修复、结果回写与截图交接。 | 已落地 |
 | [`tool-inventory.zh-CN.md`](tool-inventory.zh-CN.md) | 执行层、固定版本扫描引擎、工作流与镜像差异；Agent 有效能力以 `agent-capability-matrix.zh-CN.md` 为准。 | 参考 |
 | [`scan-content-quality.zh-CN.md`](scan-content-quality.zh-CN.md) | 内置指纹与字典的发布门禁，包括可复现指标。 | 指南 |
 | [`scan-content-sources.zh-CN.md`](scan-content-sources.zh-CN.md) | 经过校验的内容源生命周期与发布方式。 | 指南 |
