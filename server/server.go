@@ -317,6 +317,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	for _, o := range opts {
 		o(s)
 	}
+	if m != nil && m.enrich != nil && m.pg != nil {
+		m.enrich.SetObserver(assetCompletionObserver{
+			store: m.pg.Completion(), db: m.pg, onHTTPResult: s.handleAssetHTTPCompletion,
+		})
+	}
 	if m != nil && m.pg != nil {
 		revokeCtx, revokeCancel := context.WithTimeout(ctx, 10*time.Second)
 		n, err := m.pg.TaskExecution().RevokeLocalReservations(revokeCtx)
@@ -1188,6 +1193,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/scan/risk-calendar", perm.View, s.riskCalendar)
 	s.handle(mux, "GET /api/scan/risk/exposure-overview", perm.View, s.riskExposureOverview)
 	s.handle(mux, "GET /api/scan/risk/leads", perm.View, s.riskLeads)
+	s.handle(mux, "POST /api/scan/risk/version-evidence", perm.Operate, s.executeRiskVersionEvidence)
 	s.handle(mux, "POST /api/scan/risk-calendar/sync", perm.Operate, s.syncRiskCalendarNow)
 	s.handle(mux, "GET /api/scan/risk/matches", perm.View, s.listRiskMatches)
 	s.handle(mux, "GET /api/scan/risk/matches/{id}", perm.View, s.getRiskMatch)

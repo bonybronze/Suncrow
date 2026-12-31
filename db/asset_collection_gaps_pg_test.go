@@ -54,8 +54,8 @@ VALUES ($1, $2, $3, $3, 'unknown', $4::text[])`, hostRef, scope.ID, hostKey,
 	if missing == nil || len(missing.MissingFields) != 2 {
 		t.Fatalf("missing-field gap = %+v, want host %d with 2 fields", missing, hostRef)
 	}
-	if missing.AttemptCount != 1 || missing.LastAttemptAt == nil {
-		t.Fatalf("first refresh must record an attempt: %+v", missing)
+	if missing.AttemptCount != 0 || missing.LastAttemptAt != nil {
+		t.Fatalf("detection refresh must not count as a collection attempt: %+v", missing)
 	}
 
 	until := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
@@ -75,8 +75,18 @@ VALUES ($1, $2, $3, $3, 'unknown', $4::text[])`, hostRef, scope.ID, hostKey,
 	if err != nil || afterRefresh.Status != AssetGapStatusSnoozed {
 		t.Fatalf("snooze did not survive refresh: %+v / %v", afterRefresh, err)
 	}
-	if afterRefresh.AttemptCount != 2 || afterRefresh.LastAttemptAt == nil {
-		t.Fatalf("repeated refresh must advance attempt history: %+v", afterRefresh)
+	if afterRefresh.AttemptCount != 0 || afterRefresh.LastAttemptAt != nil {
+		t.Fatalf("repeated refresh must keep collection attempts at zero: %+v", afterRefresh)
+	}
+	var attemptCutoff time.Time
+	if err := d.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&attemptCutoff); err != nil {
+		t.Fatalf("attempt cutoff: %v", err)
+	}
+	attempted, err := d.CollectionGaps().RecordAttemptOutcome(
+		ctx, missing.ID, "queued", "fixture", attemptCutoff)
+	if err != nil || attempted.AttemptCount != 1 || attempted.LastAttemptAt == nil ||
+		attempted.LastAttemptOutcome != "queued" {
+		t.Fatalf("explicit attempt = %+v / %v", attempted, err)
 	}
 
 	if _, err := d.Exec(`UPDATE intranet_hosts SET missing_fields='{}'::text[] WHERE ref_id=$1`, hostRef); err != nil {

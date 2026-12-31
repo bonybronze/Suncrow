@@ -25,35 +25,40 @@ const (
 	AssetGapStatusOpen    = "open"
 	AssetGapStatusSnoozed = "snoozed"
 	AssetGapStatusClosed  = "closed"
+
+	AssetGapProductVersionMissing = "product_version_missing"
 )
 
 type AssetCollectionGap struct {
-	ID              int64      `json:"id"`
-	OwnerScopeID    int64      `json:"owner_scope_id"`
-	AssetRefID      *int64     `json:"asset_ref_id,omitempty"`
-	SourceID        *int64     `json:"source_id,omitempty"`
-	Plane           string     `json:"plane"`
-	EntityKind      string     `json:"entity_kind"`
-	EntityName      string     `json:"entity_name"`
-	GapCode         string     `json:"gap_code"`
-	TemplateVersion int        `json:"template_version"`
-	MissingFields   []string   `json:"missing_fields"`
-	ReasonCategory  string     `json:"reason_category"`
-	SuggestedAction string     `json:"suggested_action"`
-	Priority        int        `json:"priority"`
-	Status          string     `json:"status"`
-	AttemptCount    int        `json:"attempt_count"`
-	LastAttemptAt   *time.Time `json:"last_attempt_at,omitempty"`
-	FirstSeenAt     time.Time  `json:"first_seen_at"`
-	LastSeenAt      time.Time  `json:"last_seen_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
-	SnoozedUntil    *time.Time `json:"snoozed_until,omitempty"`
-	SnoozeReason    string     `json:"snooze_reason"`
-	ClosedAt        *time.Time `json:"closed_at,omitempty"`
-	CloseReason     string     `json:"close_reason"`
-	CoveredBy       string     `json:"covered_by,omitempty"`
-	Confidence      string     `json:"confidence,omitempty"`
-	CoveredAt       *time.Time `json:"covered_at,omitempty"`
+	ID                 int64      `json:"id"`
+	OwnerScopeID       int64      `json:"owner_scope_id"`
+	AssetRefID         *int64     `json:"asset_ref_id,omitempty"`
+	SourceID           *int64     `json:"source_id,omitempty"`
+	Plane              string     `json:"plane"`
+	EntityKind         string     `json:"entity_kind"`
+	EntityName         string     `json:"entity_name"`
+	GapCode            string     `json:"gap_code"`
+	SubjectKey         string     `json:"subject_key,omitempty"`
+	TemplateVersion    int        `json:"template_version"`
+	MissingFields      []string   `json:"missing_fields"`
+	ReasonCategory     string     `json:"reason_category"`
+	SuggestedAction    string     `json:"suggested_action"`
+	Priority           int        `json:"priority"`
+	Status             string     `json:"status"`
+	AttemptCount       int        `json:"attempt_count"`
+	LastAttemptAt      *time.Time `json:"last_attempt_at,omitempty"`
+	FirstSeenAt        time.Time  `json:"first_seen_at"`
+	LastSeenAt         time.Time  `json:"last_seen_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+	SnoozedUntil       *time.Time `json:"snoozed_until,omitempty"`
+	SnoozeReason       string     `json:"snooze_reason"`
+	ClosedAt           *time.Time `json:"closed_at,omitempty"`
+	CloseReason        string     `json:"close_reason"`
+	LastAttemptOutcome string     `json:"last_attempt_outcome,omitempty"`
+	LastAttemptDetail  string     `json:"last_attempt_detail,omitempty"`
+	CoveredBy          string     `json:"covered_by,omitempty"`
+	Confidence         string     `json:"confidence,omitempty"`
+	CoveredAt          *time.Time `json:"covered_at,omitempty"`
 }
 
 type AssetCollectionGapFilter struct {
@@ -64,6 +69,7 @@ type AssetCollectionGapFilter struct {
 	Status            string
 	Reason            string
 	GapCode           string
+	SubjectKey        string
 	Suggested         string
 	IncludeClosed     bool
 	Limit             int
@@ -103,6 +109,7 @@ type detectedAssetGap struct {
 	EntityKind      string
 	EntityName      string
 	GapCode         string
+	SubjectKey      string
 	TemplateVersion int
 	MissingFields   []string
 	Reason          string
@@ -232,15 +239,15 @@ func upsertDetectedGap(ctx context.Context, tx *sql.Tx, gap detectedAssetGap) er
 	}
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO asset_collection_gaps(
-    owner_scope_id, asset_ref_id, source_id, plane, entity_kind, entity_name, gap_code,
+    owner_scope_id, asset_ref_id, source_id, plane, entity_kind, entity_name, gap_code, subject_key,
     template_version, missing_fields, reason_category, suggested_action, priority,
     status, attempt_count, last_attempt_at, first_seen_at, last_seen_at, updated_at
 ) VALUES(
     $1, $2, $3, $4, $5, $6, $7, $8,
-    ARRAY(SELECT jsonb_array_elements_text($9::jsonb)), $10, $11, $12,
-    'open', 1, now(), now(), now(), now()
+    $9, ARRAY(SELECT jsonb_array_elements_text($10::jsonb)), $11, $12, $13,
+    'open', 0, NULL, now(), now(), now()
 )
-ON CONFLICT (plane, owner_scope_id, COALESCE(asset_ref_id, 0), gap_code) DO UPDATE SET
+ON CONFLICT (plane, owner_scope_id, COALESCE(asset_ref_id, 0), gap_code, subject_key) DO UPDATE SET
     source_id=COALESCE(EXCLUDED.source_id, asset_collection_gaps.source_id),
     entity_kind=EXCLUDED.entity_kind,
     entity_name=EXCLUDED.entity_name,
@@ -265,11 +272,13 @@ ON CONFLICT (plane, owner_scope_id, COALESCE(asset_ref_id, 0), gap_code) DO UPDA
         ELSE ''
     END,
     closed_at=NULL, close_reason='',
-    attempt_count=asset_collection_gaps.attempt_count + 1,
-    last_attempt_at=now(),
+    attempt_count=CASE WHEN asset_collection_gaps.status='closed' THEN 0 ELSE asset_collection_gaps.attempt_count END,
+    last_attempt_at=CASE WHEN asset_collection_gaps.status='closed' THEN NULL ELSE asset_collection_gaps.last_attempt_at END,
+    last_attempt_outcome=CASE WHEN asset_collection_gaps.status='closed' THEN '' ELSE asset_collection_gaps.last_attempt_outcome END,
+    last_attempt_detail=CASE WHEN asset_collection_gaps.status='closed' THEN '' ELSE asset_collection_gaps.last_attempt_detail END,
     last_seen_at=now(), updated_at=now()`,
 		gap.OwnerScopeID, gap.AssetRefID, gap.SourceID, gap.Plane, gap.EntityKind, gap.EntityName,
-		gap.GapCode, gap.TemplateVersion, string(rawFields), gap.Reason, gap.Action, gap.Priority,
+		gap.GapCode, gap.SubjectKey, gap.TemplateVersion, string(rawFields), gap.Reason, gap.Action, gap.Priority,
 	)
 	return err
 }
@@ -429,6 +438,11 @@ SELECT r.owner_scope_id, r.id, a.type, `+entityName+`
 	}); err != nil {
 		return nil, err
 	}
+	productVersionGaps, err := s.detectProductVersionGaps(ctx, companyID, scopeID, 0, "")
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, productVersionGaps...)
 	return out, nil
 }
 
@@ -674,6 +688,9 @@ WHERE status='snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= now()`
 	if filter.GapCode != "" {
 		add(filter.GapCode, "g.gap_code=$%d")
 	}
+	if filter.SubjectKey != "" {
+		add(filter.SubjectKey, "g.subject_key=$%d")
+	}
 	if filter.Suggested != "" {
 		add(filter.Suggested, "g.suggested_action=$%d")
 	}
@@ -686,10 +703,11 @@ WHERE status='snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= now()`
 	}
 	pageArgs := append(append([]any{}, args...), filter.Limit, filter.Offset)
 	rows, err := s.db.QueryContext(ctx, `
-SELECT g.id, g.owner_scope_id, g.asset_ref_id, g.source_id, g.plane, g.entity_kind, g.entity_name, g.gap_code,
+SELECT g.id, g.owner_scope_id, g.asset_ref_id, g.source_id, g.plane, g.entity_kind, g.entity_name, g.gap_code, g.subject_key,
        g.template_version, COALESCE(array_to_json(g.missing_fields)::text,'[]'), g.reason_category,
        g.suggested_action, g.priority, g.status, g.attempt_count, g.last_attempt_at, g.first_seen_at,
        g.last_seen_at, g.updated_at, g.snoozed_until, g.snooze_reason, g.closed_at, g.close_reason,
+       g.last_attempt_outcome, g.last_attempt_detail,
        COALESCE(prov.source_kind,''), COALESCE(prov.confidence,''), prov.retrieved_at`+
 		from+gapProvenanceJoin+where+fmt.Sprintf(` ORDER BY
        CASE g.status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 ELSE 2 END,
@@ -705,10 +723,11 @@ SELECT g.id, g.owner_scope_id, g.asset_ref_id, g.source_id, g.plane, g.entity_ki
 		var fieldsJSON string
 		if err := rows.Scan(
 			&item.ID, &item.OwnerScopeID, &item.AssetRefID, &item.SourceID, &item.Plane, &item.EntityKind,
-			&item.EntityName, &item.GapCode, &item.TemplateVersion, &fieldsJSON,
+			&item.EntityName, &item.GapCode, &item.SubjectKey, &item.TemplateVersion, &fieldsJSON,
 			&item.ReasonCategory, &item.SuggestedAction, &item.Priority, &item.Status,
 			&item.AttemptCount, &item.LastAttemptAt, &item.FirstSeenAt, &item.LastSeenAt,
 			&item.UpdatedAt, &item.SnoozedUntil, &item.SnoozeReason, &item.ClosedAt, &item.CloseReason,
+			&item.LastAttemptOutcome, &item.LastAttemptDetail,
 			&item.CoveredBy, &item.Confidence, &item.CoveredAt,
 		); err != nil {
 			return nil, err
@@ -794,17 +813,19 @@ func (s *CollectionGapStore) Get(ctx context.Context, id int64) (*AssetCollectio
 	var item AssetCollectionGap
 	var fieldsJSON string
 	err := s.db.QueryRowContext(ctx, `
-SELECT g.id, g.owner_scope_id, g.asset_ref_id, g.source_id, g.plane, g.entity_kind, g.entity_name, g.gap_code,
+SELECT g.id, g.owner_scope_id, g.asset_ref_id, g.source_id, g.plane, g.entity_kind, g.entity_name, g.gap_code, g.subject_key,
        g.template_version, COALESCE(array_to_json(g.missing_fields)::text,'[]'), g.reason_category,
        g.suggested_action, g.priority, g.status, g.attempt_count, g.last_attempt_at, g.first_seen_at,
        g.last_seen_at, g.updated_at, g.snoozed_until, g.snooze_reason, g.closed_at, g.close_reason,
+       g.last_attempt_outcome, g.last_attempt_detail,
        COALESCE(prov.source_kind,''), COALESCE(prov.confidence,''), prov.retrieved_at
 FROM asset_collection_gaps g`+gapProvenanceJoin+` WHERE g.id=$1`, id).Scan(
 		&item.ID, &item.OwnerScopeID, &item.AssetRefID, &item.SourceID, &item.Plane, &item.EntityKind,
-		&item.EntityName, &item.GapCode, &item.TemplateVersion, &fieldsJSON,
+		&item.EntityName, &item.GapCode, &item.SubjectKey, &item.TemplateVersion, &fieldsJSON,
 		&item.ReasonCategory, &item.SuggestedAction, &item.Priority, &item.Status,
 		&item.AttemptCount, &item.LastAttemptAt, &item.FirstSeenAt, &item.LastSeenAt,
 		&item.UpdatedAt, &item.SnoozedUntil, &item.SnoozeReason, &item.ClosedAt, &item.CloseReason,
+		&item.LastAttemptOutcome, &item.LastAttemptDetail,
 		&item.CoveredBy, &item.Confidence, &item.CoveredAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {

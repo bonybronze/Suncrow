@@ -1,6 +1,6 @@
 # 风险日历价值重做：从 CVE 情报列表到可处置暴露
 
-> 状态：Review v3 完成；P0-A / P0-B / P0-C 与 P1 首屏布局重做已落地（见下方“实施进度”），P1 剩余结果指标与 P2 缺口闭环待排期。  
+> 状态：Review v3 完成；P0-A / P0-B / P0-C、P1 首屏与结果指标、P2 版本证据缺口闭环均已实现并通过离线测试（见下方“实施进度”），待部署后做线上真实验证。  
 > 日期：2026-12-31。  
 > Review 基线：线上 `390d6392`，仓库 `main`。  
 > 范围：`/scan/risk-calendar`、风险匹配、风险复核与自动验证、外网资产指纹证据。  
@@ -23,7 +23,13 @@
   - **日历视图：** 删掉重复的两层 4 卡 KPI，改为一条紧凑指标行；月历为主列、选中日详情为右侧 360–420px 列，选中日指标并入详情卡头部；行业动态保留为日历内独立开关与 30/90/180/全部历史时间窗。
   - **高级处置队列：** 收进第三个页签（AI 复核、规则建议、批量 POC、旧队列原样保留），`?state=...` 深链仍直达队列。
   - **数据：** 产品组新增 `kev_cves` / `max_cvss` / `overdue_kev_cves` / `next_kev_due_at`，线索新增 `disclosed_at`；`db/risk_exposure_pg_test.go`、`db/risk_calendar_scope_pg_test.go` 同步断言。
-- **待排期：** P1 剩余结果指标（补版本后确认/排除数、关闭数）；P2 `product_version_missing` 缺口闭环（缺口模板 / detector / 补全后自动重算）。线索明细中的“下一步补版本”当前仍为说明文案。
+- **P1 结果指标与 P2 版本证据闭环（已实现，待线上验证）：**
+  - **缺口与证据模型：** 迁移 `0187_risk_version_evidence.sql` 为 `asset_collection_gaps` 增加 `subject_key`（同一资产按产品区分多个版本缺口）、`last_attempt_outcome` / `last_attempt_detail`，新增 external v2 缺口模板；新增 `asset_version_evidence` 保存严格版本证据及来源，新增不可变 `risk_version_resolution_events` 记录 CVE × 资产 × 产品的确认 / 排除 / 待核实 / 冲突结果。
+  - **真实尝试语义：** `product_version_missing` 由 active `risk_intel_leads` 按资产 × 产品检测，优先级由 KEV 逾期 / KEV / CVSS 决定；自动刷新不增加 `attempt_count`，只有真实进入 HTTP 采集队列才 +1；无 URL、无实时任务、无有效公司授权、队列满、已有采集在途均记为 blocked 原因，不伪造成功。快速完成的 worker 结果不会被迟到的 `queued` 写入覆盖（时间戳守卫）。
+  - **只读 HTTP 补版本：** `enrich/version_evidence.go` 只从响应头、`meta generator`、静态资源路径提取严格版本（不根据正文普通文字或模糊 token 猜测）；`POST /api/scan/risk/version-evidence` 校验授权与任务范围后投递只读 HTTP 采集，完成后只重算受影响资产的 active lead CVE，复用 `riskMatcherVersion`、组件解析和三值逻辑。
+  - **写回与审计：** 版本证据写回普通 `technologies` 并保留原始来源；`confirmed` 直接建立/更新 match（可按需创建 finding），`not_applicable` 清除 lead，`still_unverified` / `conflict` 保留待核实并显示最近尝试与原因；缺口关闭原因、重算结果与事件均落审计。
+  - **工作台与缺口页：** 暴露总览新增 `version_evidence` 结果指标（确认 / 排除 / 待核实 / 冲突 / 关闭缺口数）；线索行显示尝试次数、最近结果，并提供“补充版本 / 重试补版本”，confirmed 行可直接“创建 finding”；资产缺口页执行产品版本缺口时走真实采集路径并显示 blocked 原因；展开的线索列表改为内嵌卡片，避免与产品分组列错位。
+  - **测试：** `enrich/version_evidence_test.go` 覆盖严格版本提取边界；`db/risk_version_evidence_pg_test.go` 覆盖按产品拆缺口、刷新不虚增尝试、worker 快速完成竞态、确认/排除关闭与汇总；`db/asset_collection_gaps_pg_test.go` 覆盖刷新不增加尝试数。
 
 ## 0. 结论
 
@@ -314,7 +320,7 @@ P0 发布顺序固定为：**P0-A 自动验证止损与数据对账 → P0-B 组
 5. 增加结果指标：确认受影响数、补版本后确认/排除数、关联发现数、关闭数，而不是显示验证请求次数。
 6. 风险行主日期改为到期状态与暴露时长，`disclosed_at` 降为次要信息；披露超过 3 年且当前仍命中的标“长期未修复”。
 
-### P2：把“补版本”接到现有资产缺口闭环
+### P2：把“补版本”接到现有资产缺口闭环（已实现）
 
 在 P0/P1 的稳定线索基础上扩展 `asset_collection_gaps` 与其自动重算机制；当前缺口表没有产品版本类型，需要新增检测器和模板，不能直接假定已有能力：
 
@@ -338,7 +344,7 @@ P0 发布顺序固定为：**P0-A 自动验证止损与数据对账 → P0-B 组
 | 自动验证止损 | `db/risk_review.go:208` 的 digest 与 `:448` 最近证据；`db/risk_verification.go:1025` 自动候选；`server/risk_verification.go:222` 自动入口；新迁移增加 `fact_fingerprint` 与唯一部分索引 |
 | 聚合队列与统计 | `db/risk_triage.go`、`db/risk_review.go`、`server/risk_triage_api.go`；lead 专用查询不能计入 confirmed 指标 |
 | 首屏与日历 | `web/src/app/(main)/scan/risk-calendar/page.tsx`、`_components/risk-queue-panel.tsx` |
-| 缺口闭环 | `db/asset_collection_gaps.go`（新 gap code/detector）、`server/asset_gaps_api.go`、外网补全完成回调、`db/asset_gap_refresh_state.go` 重算触发 |
+| 缺口闭环 | `db/asset_collection_gaps.go`、`db/asset_gap_product_version.go`（`product_version_missing` detector / 尝试与结果记录）、`db/risk_version_evidence.go`、`enrich/version_evidence.go`、`server/risk_version_evidence.go`（定向重算 API）、`server/asset_completion.go`、`server/asset_gaps_api.go`、`db/migrations/0187_risk_version_evidence.sql` |
 | 时间与老化 | `db/risk_calendar.go:391` 的 `ON CONFLICT` 保留 `first_matched_at`（`cleared → active` 改为重置为新一轮）；`risk_intel_leads.first_seen` 同规则且历史迁移继承原 match 的 `first_matched_at`；`db/risk_calendar.go:782` 的 `fillIntelDays` 与 `:876` 的 `fillDistribution` 把全局 `disclosed_at` / `kev_added_at` 计数拆到独立“行业动态”查询并加时间窗参数，不再混入主日历；前端风险行/日历时间文案 |
 
 ## 6. 验收标准

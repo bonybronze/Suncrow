@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -68,6 +69,7 @@ func (s *Server) listAssetCollectionGaps(w http.ResponseWriter, r *http.Request)
 		Status:        strings.TrimSpace(r.URL.Query().Get("status")),
 		Reason:        strings.TrimSpace(r.URL.Query().Get("reason")),
 		GapCode:       strings.TrimSpace(r.URL.Query().Get("gap_code")),
+		SubjectKey:    strings.TrimSpace(r.URL.Query().Get("subject_key")),
 		Suggested:     strings.TrimSpace(r.URL.Query().Get("suggested_action")),
 		IncludeClosed: r.URL.Query().Get("include_closed") == "1",
 	}
@@ -227,6 +229,22 @@ SELECT COALESCE(company_id, 0) FROM asset_owner_scopes WHERE id=$1`, gap.OwnerSc
 	}
 	if !authorized {
 		writeErr(w, http.StatusPreconditionFailed, "a current company authorization window is required before collection")
+		return
+	}
+	if gap.GapCode == db.AssetGapProductVersionMissing {
+		started, reason, updated, startErr := s.startProductVersionCollection(r.Context(), gap)
+		if startErr != nil {
+			writeAssetGapError(w, startErr)
+			return
+		}
+		queued := []string{}
+		if started {
+			queued = append(queued, fmt.Sprintf("http:%d", *gap.AssetRefID))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"action": "external_enrichment", "started": started, "reason": reason,
+			"queued": queued, "skipped": []string{}, "dropped": []string{}, "gap": updated,
+		})
 		return
 	}
 	updated, err := s.m.pg.CollectionGaps().RecordAttempt(r.Context(), gap.ID)

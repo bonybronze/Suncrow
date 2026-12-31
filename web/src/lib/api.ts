@@ -1705,6 +1705,7 @@ export const api = {
     status?: string;
     reason?: string;
     gapCode?: string;
+    subjectKey?: string;
     limit?: number;
     offset?: number;
     includeClosed?: boolean;
@@ -1715,6 +1716,7 @@ export const api = {
     if (params.status) query.set("status", params.status);
     if (params.reason) query.set("reason", params.reason);
     if (params.gapCode) query.set("gap_code", params.gapCode);
+    if (params.subjectKey) query.set("subject_key", params.subjectKey);
     if (params.limit !== undefined) query.set("limit", String(params.limit));
     if (params.offset !== undefined) query.set("offset", String(params.offset));
     if (params.includeClosed) query.set("include_closed", "1");
@@ -1732,6 +1734,8 @@ export const api = {
   executeAssetCollectionGap: (id: number) =>
     post<{
       action: "external_enrichment" | "plane_source_sync";
+      started?: boolean;
+      reason?: string;
       queued?: string[];
       skipped?: string[];
       dropped?: string[];
@@ -3926,6 +3930,15 @@ export const api = {
     const suffix = q.size > 0 ? `?${q.toString()}` : "";
     return get<RiskLeadPage>(`/scan/risk/leads${suffix}`);
   },
+  collectRiskVersionEvidence: (assetRefId: number, productKey: string) =>
+    post<{
+      started: boolean;
+      reason: string;
+      gap: AssetCollectionGap;
+    }>("/scan/risk/version-evidence", {
+      asset_ref_id: assetRefId,
+      product_key: productKey,
+    }),
   scanContent: (kind?: ScanContentKind) =>
     get<{ content: ScanContent[]; count: number }>(`/scan/content${kind ? `?kind=${kind}` : ""}`),
   scanContentCatalog: () => get<{ items: BuiltinScanContent[]; count: number }>("/scan/content/catalog"),
@@ -4201,7 +4214,7 @@ export const api = {
   ) => patch<import("@/lib/types").RiskIntelQueueItem>(`/scan/risk/matches/${id}/evidence`, input),
   riskMatchLinkFinding: (id: number, input: { finding_id: number; note?: string; idempotency_key?: string }) =>
     post<RiskIntelFindingLink>(`/scan/risk/matches/${id}/links`, input),
-  riskMatchCreateFinding: (id: number, input: { task_id: number; note?: string; idempotency_key?: string }) =>
+  riskMatchCreateFinding: (id: number, input: { task_id?: number; note?: string; idempotency_key?: string }) =>
     post<RiskIntelFindingLink>(`/scan/risk/matches/${id}/finding`, input),
   riskReviewSummary: (companyId?: number | null) => {
     const q = new URLSearchParams();

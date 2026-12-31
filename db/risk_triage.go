@@ -807,9 +807,6 @@ WHERE NOT EXISTS (
 // finding for this CVE+asset, return the existing link without creating a
 // duplicate.
 func (s *RiskCalendarStore) CreateFindingFromRisk(ctx context.Context, matchID, taskID int64, note, idempotencyKey string, actorUserID *int64) (*RiskIntelFindingLink, error) {
-	if taskID <= 0 {
-		return nil, fmt.Errorf("task id is required")
-	}
 	idempotencyKey = strings.TrimSpace(idempotencyKey)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -842,6 +839,18 @@ func (s *RiskCalendarStore) CreateFindingFromRisk(ctx context.Context, matchID, 
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if taskID <= 0 {
+		if err := tx.QueryRowContext(ctx, `
+SELECT COALESCE(a.task_ids[1],0)
+FROM asset_refs r
+JOIN assets a ON a.id=r.local_id
+WHERE r.id=$1`, current.AssetRefID).Scan(&taskID); err != nil {
+			return nil, err
+		}
+	}
+	if taskID <= 0 {
+		return nil, fmt.Errorf("task id is required")
 	}
 	var title, description, severity string
 	if err := tx.QueryRow(`SELECT COALESCE(NULLIF(title,cve_id),''),COALESCE(description,''),COALESCE(severity,'medium')

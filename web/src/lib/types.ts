@@ -1491,6 +1491,7 @@ export interface AssetCollectionGap {
   entity_kind: string;
   entity_name: string;
   gap_code: string;
+  subject_key?: string;
   template_version: number;
   missing_fields: string[];
   reason_category: AssetGapReason;
@@ -1506,6 +1507,8 @@ export interface AssetCollectionGap {
   snooze_reason: string;
   closed_at?: string;
   close_reason: string;
+  last_attempt_outcome?: string;
+  last_attempt_detail?: string;
   covered_by?: string;
   confidence?: string;
   covered_at?: string;
@@ -5423,6 +5426,14 @@ export interface RiskExposureOverview {
     overdue_kev: { confirmed_cves: number; lead_cves: number };
     processed_matches: number;
     linked_finding_matches: number;
+    version_evidence: {
+      confirmed: number;
+      not_applicable: number;
+      still_unverified: number;
+      conflicts: number;
+      gaps_closed: number;
+      last_attempt_at: string;
+    };
   };
 }
 
@@ -5448,6 +5459,13 @@ export interface RiskLead {
   first_seen: string;
   last_seen: string;
   disclosed_at?: string;
+  version_gap_id?: number;
+  version_gap_status?: "open" | "snoozed" | "closed" | string;
+  version_attempt_count: number;
+  version_last_attempt_at?: string;
+  version_last_attempt_outcome?: string;
+  version_last_attempt_detail?: string;
+  version_close_reason?: string;
 }
 
 export interface RiskLeadPage {

@@ -56,39 +56,47 @@ type RiskOverdueKEV struct {
 // version-to-verify leads, overdue KEV inside our scope, and processed work.
 // Confirmed matches and leads are counted separately and never summed.
 type RiskExposureSummary struct {
-	Confirmed            RiskExposureCounts `json:"confirmed"`
-	Leads                RiskExposureCounts `json:"leads"`
-	LeadGroups           []RiskLeadGroup    `json:"lead_groups"`
-	OverdueKEV           RiskOverdueKEV     `json:"overdue_kev"`
-	ProcessedMatches     int                `json:"processed_matches"`
-	LinkedFindingMatches int                `json:"linked_finding_matches"`
+	Confirmed            RiskExposureCounts         `json:"confirmed"`
+	Leads                RiskExposureCounts         `json:"leads"`
+	LeadGroups           []RiskLeadGroup            `json:"lead_groups"`
+	OverdueKEV           RiskOverdueKEV             `json:"overdue_kev"`
+	ProcessedMatches     int                        `json:"processed_matches"`
+	LinkedFindingMatches int                        `json:"linked_finding_matches"`
+	VersionEvidence      RiskVersionEvidenceSummary `json:"version_evidence"`
 }
 
 // RiskLead is one "product present, version unrecorded" row: an asset that
 // carries a product tag matching a CVE rule, but without parseable version
 // evidence. It is a question to answer, not a vulnerability conclusion.
 type RiskLead struct {
-	ID            int64   `json:"id"`
-	CVEID         string  `json:"cve_id"`
-	Title         string  `json:"title"`
-	Severity      string  `json:"severity"`
-	CVSS          float64 `json:"cvss"`
-	KEV           bool    `json:"kev"`
-	KEVDueAt      string  `json:"kev_due_at"`
-	AssetRefID    int64   `json:"asset_ref_id"`
-	AssetName     string  `json:"asset_name"`
-	AssetURL      string  `json:"asset_url"`
-	CompanyID     int64   `json:"company_id"`
-	CompanyName   string  `json:"company_name"`
-	ProductKey    string  `json:"product_key"`
-	ProductName   string  `json:"product_name"`
-	Vendor        string  `json:"vendor"`
-	Reason        string  `json:"reason"`
-	VersionState  string  `json:"version_state"`
-	PresenceState string  `json:"presence_state"`
-	FirstSeen     string  `json:"first_seen"`
-	LastSeen      string  `json:"last_seen"`
-	DisclosedAt   string  `json:"disclosed_at"`
+	ID                        int64   `json:"id"`
+	CVEID                     string  `json:"cve_id"`
+	Title                     string  `json:"title"`
+	Severity                  string  `json:"severity"`
+	CVSS                      float64 `json:"cvss"`
+	KEV                       bool    `json:"kev"`
+	KEVDueAt                  string  `json:"kev_due_at"`
+	AssetRefID                int64   `json:"asset_ref_id"`
+	AssetName                 string  `json:"asset_name"`
+	AssetURL                  string  `json:"asset_url"`
+	CompanyID                 int64   `json:"company_id"`
+	CompanyName               string  `json:"company_name"`
+	ProductKey                string  `json:"product_key"`
+	ProductName               string  `json:"product_name"`
+	Vendor                    string  `json:"vendor"`
+	Reason                    string  `json:"reason"`
+	VersionState              string  `json:"version_state"`
+	PresenceState             string  `json:"presence_state"`
+	FirstSeen                 string  `json:"first_seen"`
+	LastSeen                  string  `json:"last_seen"`
+	DisclosedAt               string  `json:"disclosed_at"`
+	VersionGapID              int64   `json:"version_gap_id,omitempty"`
+	VersionGapStatus          string  `json:"version_gap_status,omitempty"`
+	VersionAttemptCount       int     `json:"version_attempt_count"`
+	VersionLastAttemptAt      string  `json:"version_last_attempt_at,omitempty"`
+	VersionLastAttemptOutcome string  `json:"version_last_attempt_outcome,omitempty"`
+	VersionLastAttemptDetail  string  `json:"version_last_attempt_detail,omitempty"`
+	VersionCloseReason        string  `json:"version_close_reason,omitempty"`
 }
 
 type RiskLeadFilter struct {
@@ -141,12 +149,26 @@ SELECT l.id, l.cve_id, COALESCE(c.title, ''), COALESCE(c.severity, ''), COALESCE
        l.product_key, l.product_name, l.vendor, l.reason, l.version_state, l.presence_state,
        COALESCE(to_char(l.first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
        COALESCE(to_char(l.last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
-       COALESCE(c.disclosed_at::text, '')
+       COALESCE(c.disclosed_at::text, ''),
+       COALESCE(vg.id,0), COALESCE(vg.status,''), COALESCE(vg.attempt_count,0),
+       COALESCE(to_char(vg.last_attempt_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
+       COALESCE(vg.last_attempt_outcome,''), COALESCE(vg.last_attempt_detail,''),
+       COALESCE(vg.close_reason,'')
 FROM risk_intel_leads l
 JOIN risk_intel_cves c ON c.cve_id = l.cve_id
 JOIN asset_refs r ON r.id = l.asset_ref_id
 LEFT JOIN assets a ON a.id = r.local_id
-LEFT JOIN companies comp ON comp.id = l.company_id`+where+`
+LEFT JOIN companies comp ON comp.id = l.company_id
+LEFT JOIN LATERAL (
+    SELECT g.id, g.status, g.attempt_count, g.last_attempt_at,
+           g.last_attempt_outcome, g.last_attempt_detail, g.close_reason
+    FROM asset_collection_gaps g
+    WHERE g.plane='external'
+      AND g.asset_ref_id=l.asset_ref_id
+      AND g.gap_code='product_version_missing'
+      AND g.subject_key=l.product_key
+    LIMIT 1
+) vg ON true`+where+`
 ORDER BY l.first_seen ASC, l.id ASC
 LIMIT $4 OFFSET $5`, filter.CompanyID, filter.ProductKey, filter.Status, filter.Limit, filter.Offset)
 	if err != nil {
@@ -163,6 +185,9 @@ LIMIT $4 OFFSET $5`, filter.CompanyID, filter.ProductKey, filter.Status, filter.
 			&lead.ProductKey, &lead.ProductName, &lead.Vendor, &lead.Reason,
 			&lead.VersionState, &lead.PresenceState, &lead.FirstSeen, &lead.LastSeen,
 			&lead.DisclosedAt,
+			&lead.VersionGapID, &lead.VersionGapStatus, &lead.VersionAttemptCount,
+			&lead.VersionLastAttemptAt, &lead.VersionLastAttemptOutcome,
+			&lead.VersionLastAttemptDetail, &lead.VersionCloseReason,
 		); err != nil {
 			return nil, err
 		}
@@ -272,5 +297,10 @@ WHERE m.active AND ($1 = 0 OR (sc.kind = 'company' AND sc.company_id = $1))`, co
 		Scan(&out.ProcessedMatches, &out.LinkedFindingMatches); err != nil {
 		return nil, err
 	}
+	versionEvidence, err := s.RiskVersionEvidenceSummary(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	out.VersionEvidence = versionEvidence
 	return out, nil
 }

@@ -898,6 +898,16 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) (string, e
 		}
 		if assetID > 0 {
 			e.storeHTTPDetails(assetID, result, body, title)
+			if evidence := extractWebVersionEvidence(resp.Header, body); len(evidence) > 0 {
+				saveCtx := ctx
+				if saveCtx == nil {
+					saveCtx = context.Background()
+				}
+				if err := e.as.SaveRiskVersionEvidence(saveCtx, assetID, evidence); err != nil {
+					slog.Warn("[enrich] storing version evidence failed", "asset", assetID, "url", rawURL, "err", err)
+					return "", err
+				}
+			}
 		}
 	}
 	return "done", nil

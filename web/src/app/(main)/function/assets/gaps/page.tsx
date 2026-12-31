@@ -92,6 +92,33 @@ function priorityTone(priority: number): string {
   return "bg-sky-500";
 }
 
+function attemptOutcomeLabel(outcome?: string): string {
+  switch (outcome) {
+    case "queued":
+      return t("Collection queued");
+    case "in_progress":
+      return t("Collection running");
+    case "confirmed":
+      return t("Confirmed by version evidence");
+    case "not_applicable":
+      return t("Excluded by version evidence");
+    case "still_unverified":
+      return t("No unambiguous version signal");
+    case "conflict":
+      return t("Conflicting version evidence");
+    case "collection_failed":
+      return t("Collection failed");
+    case "blocked_no_url":
+      return t("HTTP URL missing");
+    case "blocked_no_task":
+      return t("Live task scope missing");
+    case "queue_full":
+      return t("Collection queue is full");
+    default:
+      return "";
+  }
+}
+
 function defaultSnoozeValue(): string {
   const date = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -224,15 +251,21 @@ export default function AssetCollectionGapsPage() {
     try {
       const result = await api.executeAssetCollectionGap(item.id);
       const queued = result.queued?.length ?? 0;
-      toast.success(
-        result.action === "plane_source_sync" ? t("Source sync completed") : t("Collection action queued"),
-        {
-          description:
-            result.action === "external_enrichment"
-              ? t("{count} collection lanes queued", { count: queued })
-              : undefined,
-        },
-      );
+      if (result.action === "external_enrichment" && result.started === false) {
+        toast.message(t("Collection action did not start"), {
+          description: attemptOutcomeLabel(result.reason),
+        });
+      } else {
+        toast.success(
+          result.action === "plane_source_sync" ? t("Source sync completed") : t("Collection action queued"),
+          {
+            description:
+              result.action === "external_enrichment"
+                ? t("{count} collection lanes queued", { count: queued })
+                : undefined,
+          },
+        );
+      }
       setReloadTick((value) => value + 1);
     } catch (error) {
       toast.error(t("Collection action could not start"), {
@@ -436,6 +469,11 @@ export default function AssetCollectionGapsPage() {
                             {t("{count} attempts", { count: item.attempt_count })}
                           </div>
                         )}
+                        {item.last_attempt_outcome ? (
+                          <div className="mt-1 text-[11px] text-muted-foreground" title={item.last_attempt_detail}>
+                            {attemptOutcomeLabel(item.last_attempt_outcome)}
+                          </div>
+                        ) : null}
                         {item.covered_by && (
                           <div className="mt-1 text-muted-foreground text-[11px]">
                             {t("Last covered by {source} · {confidence}", {

@@ -25,8 +25,9 @@ const (
 // assetCompletionObserver persists lane state transitions from the enrich
 // engine, so both automatic and manual jobs leave a durable trace.
 type assetCompletionObserver struct {
-	store *db.CompletionStore
-	db    *db.DB
+	store        *db.CompletionStore
+	db           *db.DB
+	onHTTPResult func(context.Context, int64, error)
 }
 
 func (o assetCompletionObserver) CompletionStarted(kind string, assetID int64) {
@@ -58,6 +59,11 @@ func (o assetCompletionObserver) CompletionFinished(kind string, assetID int64, 
 				slog.Warn("[asset-gaps] queue refresh after completion failed", "kind", kind, "asset", assetID, "err", markErr)
 			}
 		}
+	}
+	if kind == db.CompletionKindHTTP && o.onHTTPResult != nil && outcome != "disabled" && outcome != "empty" {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		o.onHTTPResult(ctx, assetID, err)
 	}
 }
 

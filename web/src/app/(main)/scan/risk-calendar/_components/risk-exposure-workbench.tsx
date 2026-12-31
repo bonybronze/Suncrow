@@ -10,9 +10,12 @@ import {
   ChevronRightIcon,
   ChevronUpIcon,
   ExternalLinkIcon,
+  FilePlus2Icon,
+  Loader2Icon,
   RadarIcon,
   ShieldAlertIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,6 +27,33 @@ import type { RiskExposureOverview as RiskExposureOverviewData, RiskIntelQueueIt
 import { cn } from "@/lib/utils";
 
 const LEAD_PAGE_SIZE = 50;
+
+function versionAttemptLabel(outcome?: string): string {
+  switch (outcome) {
+    case "queued":
+      return t("Collection queued");
+    case "in_progress":
+      return t("Collection running");
+    case "confirmed":
+      return t("Confirmed by version evidence");
+    case "not_applicable":
+      return t("Excluded by version evidence");
+    case "still_unverified":
+      return t("No unambiguous version signal");
+    case "conflict":
+      return t("Conflicting version evidence");
+    case "collection_failed":
+      return t("Collection failed");
+    case "blocked_no_url":
+      return t("HTTP URL missing");
+    case "blocked_no_task":
+      return t("Live task scope missing");
+    case "queue_full":
+      return t("Collection queue is full");
+    default:
+      return t("Not attempted");
+  }
+}
 
 const GROUP_COLS = "md:grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)_minmax(0,1.25fr)_minmax(0,1fr)_16px]";
 const LEAD_COLS = "md:grid-cols-[minmax(0,1.6fr)_minmax(0,1.1fr)_minmax(0,1fr)]";
@@ -117,6 +147,8 @@ export function RiskExposureWorkbench({
   const leadRequestSeq = React.useRef(0);
   const [confirmedItems, setConfirmedItems] = React.useState<RiskIntelQueueItem[]>([]);
   const [confirmedLoading, setConfirmedLoading] = React.useState(false);
+  const [collectingLead, setCollectingLead] = React.useState<number | null>(null);
+  const [creatingFinding, setCreatingFinding] = React.useState<number | null>(null);
 
   React.useEffect(() => {
     void refreshKey;
@@ -236,6 +268,93 @@ export function RiskExposureWorkbench({
     }
   }, [companyId, leadHasMore, leadLoading, leads.length, selectedKey]);
 
+  const refreshAfterCollection = React.useCallback(
+    async (productKey: string) => {
+      try {
+        const [overview, page] = await Promise.all([
+          api.riskExposureOverview(companyId),
+          selectedKey === productKey
+            ? api.riskLeads({ companyId, productKey, limit: LEAD_PAGE_SIZE, offset: 0 })
+            : Promise.resolve(null),
+        ]);
+        setData(overview);
+        if (page && selectedKey === productKey) {
+          setLeads(page.leads);
+          setLeadTotal(page.total);
+          setLeadHasMore(page.has_more);
+        }
+      } catch {
+        // Collection remains visible through the next explicit refresh.
+      }
+    },
+    [companyId, selectedKey],
+  );
+
+  const collectVersion = React.useCallback(
+    async (lead: RiskLead) => {
+      if (collectingLead !== null) return;
+      setCollectingLead(lead.id);
+      try {
+        const result = await api.collectRiskVersionEvidence(lead.asset_ref_id, lead.product_key);
+        setLeads((current) =>
+          current.map((item) =>
+            item.id === lead.id
+              ? {
+                  ...item,
+                  version_gap_id: result.gap.id,
+                  version_gap_status: result.gap.status,
+                  version_attempt_count: result.gap.attempt_count,
+                  version_last_attempt_at: result.gap.last_attempt_at,
+                  version_last_attempt_outcome: result.gap.last_attempt_outcome,
+                  version_last_attempt_detail: result.gap.last_attempt_detail,
+                  version_close_reason: result.gap.close_reason,
+                }
+              : item,
+          ),
+        );
+        if (result.started) {
+          toast.success(t("Version evidence collection started"));
+        } else {
+          toast.message(t("Version evidence collection did not start"), {
+            description: versionAttemptLabel(result.reason),
+          });
+        }
+        window.setTimeout(() => void refreshAfterCollection(lead.product_key), 5_000);
+        window.setTimeout(() => void refreshAfterCollection(lead.product_key), 18_000);
+      } catch (err) {
+        toast.error(t("Version evidence collection failed"), {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setCollectingLead(null);
+      }
+    },
+    [collectingLead, refreshAfterCollection],
+  );
+
+  const createFinding = React.useCallback(
+    async (item: RiskIntelQueueItem) => {
+      if (creatingFinding !== null) return;
+      setCreatingFinding(item.id);
+      try {
+        const link = await api.riskMatchCreateFinding(item.id, {
+          note: t("Created from version-evidence review"),
+          idempotency_key: `risk-version-${item.id}`,
+        });
+        toast.success(t("Risk converted to finding #{id}", { id: link.finding_id }));
+        const page = await api.riskMatches({ companyId, limit: 100 });
+        setConfirmedItems(page.items ?? []);
+      } catch (err) {
+        toast.error(t("Failed to create finding"), {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setCreatingFinding(null);
+      }
+    },
+    [companyId, creatingFinding],
+  );
+
   if (!data) {
     if (error && !loading) {
       return (
@@ -314,6 +433,20 @@ export function RiskExposureWorkbench({
             {t("Mapped to NVD products {mapped}", { mapped: coverage.mapped_to_rule_products })}
           </span>
           <span className="tabular-nums">{t("Rules cover {rules} CVEs", { rules: coverage.rule_cves })}</span>
+          <span
+            className="rounded bg-muted px-1.5 py-0.5 tabular-nums"
+            title={t("Latest result per CVE, asset and product after version-evidence collection")}
+          >
+            {t(
+              "Version checks: {confirmed} confirmed · {excluded} excluded · {pending} pending · {closed} gaps closed",
+              {
+                confirmed: summary.version_evidence.confirmed,
+                excluded: summary.version_evidence.not_applicable,
+                pending: summary.version_evidence.still_unverified + summary.version_evidence.conflicts,
+                closed: summary.version_evidence.gaps_closed,
+              },
+            )}
+          </span>
           <button
             type="button"
             aria-expanded={coverageOpen}
@@ -373,7 +506,7 @@ export function RiskExposureWorkbench({
             {confirmedItems.slice(0, 12).map((item) => (
               <div
                 key={item.id}
-                className="grid grid-cols-1 gap-1 px-4 py-2 text-[11px] md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.1fr)_auto] md:items-center md:gap-3"
+                className="grid grid-cols-1 gap-1 px-4 py-2 text-[11px] md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.1fr)_auto_auto] md:items-center md:gap-3"
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -408,6 +541,26 @@ export function RiskExposureWorkbench({
                 <span className="whitespace-nowrap text-[10px] text-muted-foreground">
                   {item.first_matched_at ? t("Exposed since {date}", { date: shortDay(item.first_matched_at) }) : ""}
                 </span>
+                {item.linked_finding_count > 0 ? (
+                  <span className="whitespace-nowrap text-[10px] text-emerald-600 dark:text-emerald-400">
+                    {t("{count} findings", { count: item.linked_finding_count })}
+                  </span>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-6 whitespace-nowrap px-2 text-[10px]"
+                    disabled={creatingFinding !== null}
+                    onClick={() => void createFinding(item)}
+                  >
+                    {creatingFinding === item.id ? (
+                      <Loader2Icon className="size-3 animate-spin" />
+                    ) : (
+                      <FilePlus2Icon className="size-3" />
+                    )}
+                    {t("Create finding")}
+                  </Button>
+                )}
               </div>
             ))}
             {confirmedLoading ? (
@@ -541,142 +694,170 @@ export function RiskExposureWorkbench({
                   </span>
                 </button>
                 {active ? (
-                  <div className="border-t bg-muted/10">
-                    {leadError ? (
-                      <div className="px-4 py-2 text-[11px] text-rose-500">
-                        {t("Failed to load leads")}: {leadError}
-                      </div>
-                    ) : null}
-                    {leadLoading && leads.length === 0 ? (
-                      <div className="space-y-2 p-3">
-                        <Skeleton className="h-9 w-full" />
-                        <Skeleton className="h-9 w-full" />
-                      </div>
-                    ) : null}
-                    {leads.length > 0 ? (
-                      <div className="max-h-96 overflow-y-auto overscroll-contain">
-                        <div
-                          className={cn(
-                            "sticky top-0 z-10 hidden gap-3 border-b bg-muted/40 px-4 py-1.5 text-[10px] text-muted-foreground md:grid",
-                            LEAD_COLS,
-                          )}
-                        >
-                          <span>{t("CVE")}</span>
-                          <span>{t("Asset")}</span>
-                          <span>{t("Exposure & CISA due")}</span>
+                  <div className="px-3 pb-3 pt-1 md:px-4">
+                    <div className="overflow-hidden rounded-lg border bg-background shadow-sm">
+                      {leadError ? (
+                        <div className="px-3 py-2 text-[11px] text-rose-500">
+                          {t("Failed to load leads")}: {leadError}
                         </div>
-                        {leads.map((lead) => {
-                          const leadDays = exposureDays(lead.first_seen);
-                          return (
-                            <div
-                              key={lead.id}
-                              className={cn(
-                                "grid grid-cols-1 gap-1 border-b border-border/40 px-4 py-2 text-[11px] last:border-b-0 md:items-center md:gap-3",
-                                LEAD_COLS,
-                              )}
-                            >
-                              <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className={cn("size-1.5 shrink-0 rounded-full", severityDot(lead.severity))} />
-                                  <a
-                                    href={`https://nvd.nist.gov/vuln/detail/${encodeURIComponent(lead.cve_id)}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1 font-mono text-[11px] hover:text-primary"
-                                  >
-                                    {lead.cve_id}
-                                    <ExternalLinkIcon className="size-2.5" />
-                                  </a>
-                                  <Badge variant="outline" className="h-4 px-1 text-[9px]">
-                                    {leadReasonLabel(lead.reason)}
-                                  </Badge>
-                                  {lead.presence_state === "confirmed" ? (
-                                    <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-                                      {t("Product confirmed present")}
-                                    </Badge>
-                                  ) : null}
-                                  {lead.kev ? (
-                                    <Badge variant="destructive" className="h-4 px-1 text-[9px]">
-                                      KEV
-                                    </Badge>
-                                  ) : null}
-                                  {lead.cvss > 0 ? (
-                                    <span className="text-[10px] tabular-nums text-muted-foreground">
-                                      {t("CVSS {score}", { score: lead.cvss.toFixed(1) })}
-                                    </span>
-                                  ) : null}
-                                  {isLongUnfixed(lead.disclosed_at) ? (
-                                    <span
-                                      className="rounded border border-amber-500/40 px-1 text-[9px] text-amber-600 dark:text-amber-400"
-                                      title={t("Disclosed more than 3 years ago and still exposed")}
-                                    >
-                                      {t("Long unfixed")}
-                                    </span>
-                                  ) : null}
-                                </div>
-                                <div className="mt-0.5 line-clamp-1 text-muted-foreground">{lead.title}</div>
-                              </div>
-                              <div className="min-w-0">
-                                <Link
-                                  href={`/function/assets?plane=external&ref=${lead.asset_ref_id}`}
-                                  className="block truncate font-mono text-[11px] text-foreground/85 hover:text-primary"
-                                  title={lead.asset_name || lead.asset_url}
-                                >
-                                  {lead.asset_name || lead.asset_url || `#${lead.asset_ref_id}`}
-                                </Link>
-                                {lead.company_name ? (
-                                  <div className="truncate text-[10px] text-muted-foreground">{lead.company_name}</div>
-                                ) : null}
-                              </div>
-                              <div className="min-w-0 text-[10px] text-muted-foreground">
-                                {leadDays !== null ? (
-                                  <div className="tabular-nums">{t("Exposed {days} days", { days: leadDays })}</div>
-                                ) : null}
-                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2">
-                                  {lead.first_seen ? (
-                                    <span>{t("Since {date}", { date: shortDay(lead.first_seen) })}</span>
-                                  ) : null}
-                                  {lead.kev_due_at ? (
-                                    <span className="text-amber-500">
-                                      {t("CISA due {date}", { date: shortDay(lead.kev_due_at).slice(5) })}
-                                    </span>
-                                  ) : null}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-                    {!leadLoading && !leadError && leads.length === 0 ? (
-                      <div className="px-4 py-3 text-center text-[11px] text-muted-foreground">
-                        {t("No leads in this group")}
-                      </div>
-                    ) : null}
-                    <div className="flex flex-wrap items-center gap-2 border-t px-4 py-2 text-[11px] text-muted-foreground">
-                      <span>
-                        {t(
-                          "Next step: collect version evidence for {count} assets, then re-evaluate the affected CVEs.",
-                          {
-                            count: activeGroup?.assets ?? 0,
-                          },
-                        )}
-                      </span>
-                      <span className="ml-auto text-[10px] tabular-nums">
-                        {t("{shown} of {total}", { shown: leads.length, total: leadTotal })}
-                      </span>
-                      {leadHasMore ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-6 px-2 text-[11px]"
-                          disabled={leadLoading}
-                          onClick={() => void loadMoreLeads()}
-                        >
-                          {t("Load more")}
-                          <ChevronRightIcon className="size-3" />
-                        </Button>
                       ) : null}
+                      {leadLoading && leads.length === 0 ? (
+                        <div className="space-y-2 p-3">
+                          <Skeleton className="h-9 w-full" />
+                          <Skeleton className="h-9 w-full" />
+                        </div>
+                      ) : null}
+                      {leads.length > 0 ? (
+                        <div className="max-h-80 overflow-y-auto overscroll-contain">
+                          <div
+                            className={cn(
+                              "sticky top-0 z-10 hidden gap-3 border-b bg-muted/50 px-3 py-1.5 text-[10px] text-muted-foreground md:grid",
+                              LEAD_COLS,
+                            )}
+                          >
+                            <span>{t("CVE")}</span>
+                            <span>{t("Asset")}</span>
+                            <span>{t("Exposure & CISA due")}</span>
+                          </div>
+                          {leads.map((lead) => {
+                            const leadDays = exposureDays(lead.first_seen);
+                            return (
+                              <div
+                                key={lead.id}
+                                className={cn(
+                                  "grid grid-cols-1 gap-1 border-b border-border/40 px-3 py-2 text-[11px] transition-colors last:border-b-0 hover:bg-muted/20 md:items-center md:gap-3",
+                                  LEAD_COLS,
+                                )}
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={cn("size-1.5 shrink-0 rounded-full", severityDot(lead.severity))}
+                                    />
+                                    <a
+                                      href={`https://nvd.nist.gov/vuln/detail/${encodeURIComponent(lead.cve_id)}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 font-mono text-[11px] hover:text-primary"
+                                    >
+                                      {lead.cve_id}
+                                      <ExternalLinkIcon className="size-2.5" />
+                                    </a>
+                                    <Badge variant="outline" className="h-4 px-1 text-[9px]">
+                                      {leadReasonLabel(lead.reason)}
+                                    </Badge>
+                                    {lead.presence_state === "confirmed" ? (
+                                      <Badge variant="secondary" className="h-4 px-1 text-[9px]">
+                                        {t("Product confirmed present")}
+                                      </Badge>
+                                    ) : null}
+                                    {lead.kev ? (
+                                      <Badge variant="destructive" className="h-4 px-1 text-[9px]">
+                                        KEV
+                                      </Badge>
+                                    ) : null}
+                                    {lead.cvss > 0 ? (
+                                      <span className="text-[10px] tabular-nums text-muted-foreground">
+                                        {t("CVSS {score}", { score: lead.cvss.toFixed(1) })}
+                                      </span>
+                                    ) : null}
+                                    {isLongUnfixed(lead.disclosed_at) ? (
+                                      <span
+                                        className="rounded border border-amber-500/40 px-1 text-[9px] text-amber-600 dark:text-amber-400"
+                                        title={t("Disclosed more than 3 years ago and still exposed")}
+                                      >
+                                        {t("Long unfixed")}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="mt-0.5 line-clamp-1 text-muted-foreground">{lead.title}</div>
+                                </div>
+                                <div className="min-w-0">
+                                  <Link
+                                    href={`/function/assets?plane=external&ref=${lead.asset_ref_id}`}
+                                    className="block truncate font-mono text-[11px] text-foreground/85 hover:text-primary"
+                                    title={lead.asset_name || lead.asset_url}
+                                  >
+                                    {lead.asset_name || lead.asset_url || `#${lead.asset_ref_id}`}
+                                  </Link>
+                                  {lead.company_name ? (
+                                    <div className="truncate text-[10px] text-muted-foreground">
+                                      {lead.company_name}
+                                    </div>
+                                  ) : null}
+                                  <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10px] text-muted-foreground">
+                                    <span>
+                                      {t("{count} attempts", { count: lead.version_attempt_count ?? 0 })}
+                                      {" · "}
+                                      {versionAttemptLabel(lead.version_last_attempt_outcome)}
+                                    </span>
+                                    {lead.version_gap_status !== "closed" ? (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        className="h-5 px-1.5 text-[10px]"
+                                        disabled={collectingLead !== null}
+                                        title={lead.version_last_attempt_detail}
+                                        onClick={() => void collectVersion(lead)}
+                                      >
+                                        {collectingLead === lead.id ? (
+                                          <Loader2Icon className="size-2.5 animate-spin" />
+                                        ) : null}
+                                        {lead.version_attempt_count > 0 ? t("Retry version") : t("Collect version")}
+                                      </Button>
+                                    ) : null}
+                                  </div>
+                                </div>
+                                <div className="min-w-0 text-[10px] text-muted-foreground">
+                                  {leadDays !== null ? (
+                                    <div className="tabular-nums">{t("Exposed {days} days", { days: leadDays })}</div>
+                                  ) : null}
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2">
+                                    {lead.first_seen ? (
+                                      <span>{t("Since {date}", { date: shortDay(lead.first_seen) })}</span>
+                                    ) : null}
+                                    {lead.kev_due_at ? (
+                                      <span className="text-amber-500">
+                                        {t("CISA due {date}", { date: shortDay(lead.kev_due_at).slice(5) })}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                      {!leadLoading && !leadError && leads.length === 0 ? (
+                        <div className="px-3 py-3 text-center text-[11px] text-muted-foreground">
+                          {t("No leads in this group")}
+                        </div>
+                      ) : null}
+                      <div className="flex flex-wrap items-center gap-2 border-t bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+                        <span>
+                          {t(
+                            "Use Collect version on an asset to run read-only evidence collection. Its affected CVEs are re-evaluated automatically; {count} assets remain in this group.",
+                            {
+                              count: activeGroup?.assets ?? 0,
+                            },
+                          )}
+                        </span>
+                        <span className="ml-auto text-[10px] tabular-nums">
+                          {t("{shown} of {total}", { shown: leads.length, total: leadTotal })}
+                        </span>
+                        {leadHasMore ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-[11px]"
+                            disabled={leadLoading}
+                            onClick={() => void loadMoreLeads()}
+                          >
+                            {t("Load more")}
+                            <ChevronRightIcon className="size-3" />
+                          </Button>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
                 ) : null}
