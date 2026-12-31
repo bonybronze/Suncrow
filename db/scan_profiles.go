@@ -823,6 +823,9 @@ type ScanEngineConfig struct {
 // explicitly allows an unpinned local image for development. Superseded
 // digests for the same engine/version are removed so rebuilds do not
 // accumulate disabled history; scan_runs keeps the digest used by each run.
+// Rows for engine/version pairs no longer shipped by scan.Engines are pruned
+// for the same reason: a version bump must not leave the previous engine
+// version enabled beside the new one in the workflow engine list.
 func (s *ScanStore) EnsureEnginePacks(cfg ScanEngineConfig) error {
 	image := strings.TrimSpace(cfg.Image)
 	if image == "" {
@@ -858,6 +861,25 @@ DELETE FROM scan_engine_packs
 WHERE engine=$1 AND version=$2 AND image_digest<>$3`, spec.Engine, spec.Version, digest); err != nil {
 			return err
 		}
+	}
+	if len(scan.Engines) == 0 {
+		return nil
+	}
+	engines := make([]string, 0, len(scan.Engines))
+	versions := make([]string, 0, len(scan.Engines))
+	for _, spec := range scan.Engines {
+		engines = append(engines, spec.Engine)
+		versions = append(versions, spec.Version)
+	}
+	if _, err := s.db.Exec(`
+DELETE FROM scan_engine_packs
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM unnest($1::text[], $2::text[]) AS current(engine, version)
+    WHERE current.engine = scan_engine_packs.engine
+      AND current.version = scan_engine_packs.version
+)`, marshalStringArray(engines), marshalStringArray(versions)); err != nil {
+		return err
 	}
 	return nil
 }

@@ -299,3 +299,61 @@ func TestEnsureEnginePacksReplacesSupersededDigest(t *testing.T) {
 		t.Fatalf("expected current digest %q, got %q", digestB, digest)
 	}
 }
+
+func TestEnsureEnginePacksPrunesStaleVersions(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	store := d.Scans()
+	digest := "sha256:" + strings.Repeat("c", 64)
+	if err := store.EnsureEnginePacks(ScanEngineConfig{Image: "img:cur", Digest: digest, AllowUnpinned: true}); err != nil {
+		t.Fatal(err)
+	}
+	staleDigest := "sha256:" + strings.Repeat("d", 64)
+	if _, err := d.DB.Exec(`
+INSERT INTO scan_engine_packs(engine, version, image, image_digest, enabled)
+VALUES ('nuclei', '0.0.1-stale', 'img:old', $1, true)`, staleDigest); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureEnginePacks(ScanEngineConfig{Image: "img:cur", Digest: digest, AllowUnpinned: true}); err != nil {
+		t.Fatal(err)
+	}
+	var stale int
+	if err := d.DB.QueryRow(`
+SELECT count(*) FROM scan_engine_packs WHERE engine='nuclei' AND version='0.0.1-stale'`).Scan(&stale); err != nil {
+		t.Fatal(err)
+	}
+	if stale != 0 {
+		t.Fatalf("expected stale engine version to be pruned, got %d row(s)", stale)
+	}
+	var unknown int
+	if err := d.DB.QueryRow(`
+SELECT count(*) FROM scan_engine_packs p
+WHERE NOT EXISTS (
+    SELECT 1 FROM unnest($1::text[], $2::text[]) AS current(engine, version)
+    WHERE current.engine = p.engine AND current.version = p.version
+)`, marshalStringArray(engineNamesForTest()), marshalStringArray(engineVersionsForTest())).Scan(&unknown); err != nil {
+		t.Fatal(err)
+	}
+	if unknown != 0 {
+		t.Fatalf("expected only current engine/version rows, got %d stale row(s)", unknown)
+	}
+}
+
+func engineNamesForTest() []string {
+	out := make([]string, 0, len(scan.Engines))
+	for _, spec := range scan.Engines {
+		out = append(out, spec.Engine)
+	}
+	return out
+}
+
+func engineVersionsForTest() []string {
+	out := make([]string, 0, len(scan.Engines))
+	for _, spec := range scan.Engines {
+		out = append(out, spec.Version)
+	}
+	return out
+}
